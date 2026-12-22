@@ -1,0 +1,4 @@
+PySide6==6.12.1
+openai==3.74.1
+python-dotenv==1.2.4
+keyboard==0.13.5
