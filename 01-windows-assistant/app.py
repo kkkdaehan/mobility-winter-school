@@ -1,4 +1,4 @@
-"""Windows AI 비서 · 실습 01. 실행은 python app.py."""
+"""Windows AI 비서 · 실습 02. 실행은 python app.py."""
 import os
 import sys
 from pathlib import Path
@@ -13,7 +13,8 @@ from PySide6.QtWidgets import (
     QVBoxLayout, QWidget,
 )
 
-from gemini_client import Reply, UserError, ask, key_available
+from gemini_client import NAMES, Reply, UserError, key_available, key_name
+from services.api_client import call_a as ask, call_b
 
 ROOT = Path(__file__).resolve().parent
 CENTER = Qt.AlignmentFlag.AlignCenter
@@ -63,8 +64,9 @@ def star_icon():
 
 class Request(QThread):
     """작업 스레드는 네트워크 요청만 처리한다. 화면은 메인 스레드에서 갱신한다."""
-    def __init__(self, question, test, parent):
+    def __init__(self, assistant, question, test, parent):
         super().__init__(parent)
+        self.assistant = assistant
         self.question = question
         self.test = test
         self.reply: Reply | None = None
@@ -72,7 +74,8 @@ class Request(QThread):
 
     def run(self):
         try:
-            self.reply = ask(self.question, test=self.test)
+            call = ask if self.assistant == "A" else call_b
+            self.reply = call(self.question, test=self.test)
         except UserError as exc:
             self.error = str(exc)
         except Exception:
@@ -80,16 +83,18 @@ class Request(QThread):
 
 
 class KeyDialog(QDialog):
-    def __init__(self, parent):
+    def __init__(self, parent, assistant="A"):
         super().__init__(parent)
-        self.setWindowTitle("Gemini API 키 설정")
+        self.key_variable = key_name(assistant)
+        name = NAMES[assistant]
+        self.setWindowTitle(f"{name} API 키 설정")
         self.setFixedWidth(450)
         layout = QVBoxLayout(self)
         layout.setContentsMargins(24, 24, 24, 22)
         layout.setSpacing(14)
-        layout.addWidget(label("Gemini API 키", "brand"))
+        layout.addWidget(label(f"비서 {assistant} · {name} API 키", "brand"))
         info = label("키는 이 PC의 프로젝트 폴더 안에 있는 .env 파일에만 저장돼요. "
-                     "질문을 전송하면 입력한 내용이 Google에 전달돼요.", "muted")
+                     f"이 비서에게 보낸 질문은 {name} 서비스에 전달돼요.", "muted")
         info.setWordWrap(True)
         layout.addWidget(info)
         self.field = QLineEdit()
@@ -101,8 +106,9 @@ class KeyDialog(QDialog):
         self.hint.setWordWrap(True)
         layout.addWidget(self.hint)
         bottom = QHBoxLayout()
-        issue = button("Google AI Studio ↗", "link", lambda: QDesktopServices.openUrl(
-            QUrl("https://aistudio.google.com/apikey")))
+        site, url = (("Google AI Studio", "https://aistudio.google.com/apikey") if assistant == "A"
+                     else ("Groq Console", "https://console.groq.com/keys"))
+        issue = button(site + " ↗", "link", lambda: QDesktopServices.openUrl(QUrl(url)))
         issue.setAutoDefault(False)
         bottom.addWidget(issue)
         bottom.addStretch()
@@ -118,11 +124,11 @@ class KeyDialog(QDialog):
         if not value or not value.isascii() or not value.isprintable() or " " in value:
             self.hint.setText("공백 없이 API 키만 입력해 주세요.")
             return
-        if os.environ.get("GEMINI_API_KEY", "").strip():
+        if os.environ.get(self.key_variable, "").strip():
             self.hint.setText("현재 Windows 환경 변수의 키를 사용하고 있어요. 해당 설정을 확인해 주세요.")
             return
         try:
-            saved, _, _ = set_key(str(ROOT / ".env"), "GEMINI_API_KEY", value)
+            saved, _, _ = set_key(str(ROOT / ".env"), self.key_variable, value)
             if not saved:
                 raise OSError
         except (OSError, ValueError):
@@ -144,6 +150,9 @@ class MainWindow(QWidget):
         self.resize(720, 560)
         self.setStyleSheet((ROOT / "style.qss").read_text(encoding="utf-8"))
         self.busy = self.quitting = False
+        self.selected = "A"
+        self.available = {}
+        self.agents, self.checks, self.states = {}, {}, {}
         self.tray = self.hotkey = self.worker = None
         self.tabs = QButtonGroup(self)
         self.pages = QStackedWidget()
@@ -207,22 +216,31 @@ class MainWindow(QWidget):
         line.setFixedHeight(1)
         stack.addWidget(line)
         row = QHBoxLayout()
-        row.setContentsMargins(0, 14, 0, 6)
-        a = button("A   Gemini", "agent")
-        a.setCheckable(True)
-        a.setChecked(True)
-        a.clicked.connect(lambda: a.setChecked(True))
-        b = button("B   Groq", "agent")
-        b.setEnabled(False)
-        b.setToolTip("실습 02에서 연결합니다.")
-        row.addWidget(a)
-        row.addSpacing(5)
-        row.addWidget(b)
-        row.addStretch()
-        self.key_btn = button("키 설정", "link", self.configure)
-        self.test_btn = button("연결 테스트", "", lambda: self.submit(True))
-        row.addWidget(self.key_btn)
-        row.addWidget(self.test_btn)
+        row.setContentsMargins(0, 12, 0, 6)
+        row.setSpacing(22)
+        for code, name in NAMES.items():
+            column = QVBoxLayout()
+            column.setSpacing(5)
+            controls = QHBoxLayout()
+            agent = button(f"{code}   {name}", "agent",
+                           lambda checked=False, c=code: self.select_agent(c))
+            agent.setCheckable(True)
+            agent.setProperty("assistant", code)
+            check = button(f"{code} 테스트", "", lambda checked=False, c=code: self.submit(True, c))
+            self.agents[code], self.checks[code] = agent, check
+            self.states[code] = label("", "connection")
+            controls.addWidget(agent, 1)
+            controls.addWidget(check)
+            column.addLayout(controls)
+            column.addWidget(self.states[code])
+            row.addLayout(column, 1)
+        self.test_btn = self.checks["A"]
+        self.key_btn = button("키 설정", "link")
+        menu = QMenu(self.key_btn)
+        for code, name in NAMES.items():
+            menu.addAction(f"{code}   {name}", lambda checked=False, c=code: self.configure(c))
+        self.key_btn.setMenu(menu)
+        row.addWidget(self.key_btn, 0, Qt.AlignmentFlag.AlignTop)
         stack.addLayout(row)
         self.content = QStackedWidget()
         self.content.addWidget(self.welcome())
@@ -242,9 +260,8 @@ class MainWindow(QWidget):
         bar = QHBoxLayout(composer)
         bar.setContentsMargins(10, 9, 9, 9)
         self.input = QLineEdit()
-        self.input.setPlaceholderText("Gemini에게 질문하기")
         self.input.setClearButtonEnabled(True)
-        self.input.returnPressed.connect(self.submit)
+        self.input.returnPressed.connect(lambda: self.submit())
         self.send_btn = button("전송   ↑", "primary", lambda: self.submit())
         self.send_btn.setEnabled(False)
         self.input.textChanged.connect(self.update_send)
@@ -294,19 +311,56 @@ class MainWindow(QWidget):
         self.status.style().unpolish(self.status)
         self.status.style().polish(self.status)
 
-    def prompt_key(self):
-        if key_available():
-            self.intro.setText("예시를 선택하거나 직접 질문을 입력하세요.")
-            self.notify("Gemini  ·  키 설정됨")
-        else:
-            self.intro.setText("오른쪽 위 ‘키 설정’에서 Gemini API 키를 등록하세요.")
-            self.notify("Gemini  ·  API 키가 필요해요.", "warn")
+    def set_state(self, code, text, mode=""):
+        widget = self.states[code]
+        widget.setText(text)
+        widget.setToolTip(text)
+        widget.setProperty("mode", mode)
+        widget.style().unpolish(widget)
+        widget.style().polish(widget)
 
-    def configure(self):
-        dialog = KeyDialog(self)
+    def prompt_key(self, changed=None):
+        for code in NAMES:
+            exists = key_available(code)
+            if code == changed or self.available.get(code) != exists:
+                if exists:
+                    self.set_state(code, "키 등록됨 · 연결 미확인")
+                else:
+                    self.set_state(code, "키 없음 · 키 설정에서 등록", "warn")
+            self.available[code] = exists
+        if not self.available[self.selected]:
+            self.selected = next((c for c in NAMES if self.available[c]), "A")
+        self.select_agent(self.selected)
+
+    def select_agent(self, code):
+        self.selected = code
+        ready = self.available[code]
+        role = "기획·분석" if code == "A" else "실행·기술"
+        for c, btn in self.agents.items():
+            btn.setChecked(c == code and ready)
+        self.update_controls()
+        if ready:
+            self.input.setPlaceholderText(f"{NAMES[code]}에게 질문하기")
+            self.intro.setText(f"비서 {code}  ·  {role}  ·  예시를 선택하거나 질문을 입력하세요.")
+            self.notify(f"선택한 비서  {code}   {NAMES[code]}  ·  {role}")
+        else:
+            self.input.setPlaceholderText("먼저 사용할 비서의 키를 등록하세요")
+            self.intro.setText("오른쪽 위 ‘키 설정’에서 사용할 비서를 선택하세요.")
+            self.notify("사용 가능한 비서가 없어요. API 키를 등록해 주세요.", "warn")
+        self.input.setFocus()
+
+    def update_controls(self):
+        for code, exists in self.available.items():
+            self.agents[code].setEnabled(exists and not self.busy)
+            self.checks[code].setEnabled(exists and not self.busy)
+        self.key_btn.setEnabled(not self.busy)
+        self.update_send()
+
+    def configure(self, code):
+        dialog = KeyDialog(self, code)
         if dialog.exec() == QDialog.DialogCode.Accepted:
-            self.prompt_key()
-            self.notify("키를 저장했어요. 연결 테스트로 확인해 보세요.", "good")
+            self.prompt_key(changed=code)
+            self.notify(f"{NAMES[code]} 키를 저장했어요. {code} 테스트로 확인해 보세요.", "good")
         dialog.field.clear()
         dialog.deleteLater()
 
@@ -331,24 +385,28 @@ class MainWindow(QWidget):
         bar.setValue(bar.maximum())
 
     def update_send(self):
-        self.send_btn.setEnabled(bool(self.input.text().strip()) and not self.busy)
+        ready = self.available.get(self.selected, False)
+        self.send_btn.setEnabled(ready and bool(self.input.text().strip()) and not self.busy)
 
-    def submit(self, test=False):
-        question = self.input.text().strip()
+    def submit(self, test=False, target=None):
+        question = "" if test else self.input.text().strip()
         if self.busy or (not test and not question):
             return
-        if not key_available():
+        # 연결 테스트는 선택을 바꾸거나 입력 중인 질문을 전송하지 않는다.
+        code = target if test and target is not None else self.selected
+        if not key_available(code):
             self.prompt_key()
+            self.notify(f"비서 {code}의 키가 없어요. 키 설정을 확인해 주세요.", "warn")
             return
         if not test:
             self.bubble(question, True)
             self.input.clear()
         self.busy = True
-        self.test_btn.setEnabled(False)
-        self.key_btn.setEnabled(False)
-        self.update_send()
-        self.notify("연결 확인 중…" if test else "Gemini가 답변을 작성하고 있어요…")
-        self.worker = Request(question, test, self)
+        self.update_controls()
+        self.set_state(code, "연결 확인 중…" if test else "답변 작성 중…")
+        message = "연결 확인 중…" if test else "답변을 작성하고 있어요…"
+        self.notify(f"비서 {code}  ·  {NAMES[code]}  ·  {message}")
+        self.worker = Request(code, question, test, self)
         self.worker.finished.connect(self.on_finished)
         self.worker.start()
 
@@ -361,24 +419,32 @@ class MainWindow(QWidget):
         if self.quitting:
             self.quit_app()
             return
-        self.test_btn.setEnabled(True)
-        self.key_btn.setEnabled(True)
-        self.update_send()
+        code = job.assistant
         if job.error:
-            self.notify(job.error, "warn")
+            self.prompt_key()
+            if self.available[code]:
+                self.set_state(code, "연결 테스트 실패" if job.test else "요청 실패", "warn")
+                self.states[code].setToolTip(job.error)
+            self.notify(f"{NAMES[code]}  ·  {job.error}", "warn")
             if not job.test and not self.input.text():
                 self.input.setText(job.question)
         else:
             result = job.reply
-            info = f"{result.model}  ·  {result.elapsed_ms:,} ms"
-            if result.tokens is not None:
-                info += f"  ·  {result.tokens:,} 토큰"
+            info = f"비서 {code}  ·  {result.provider}  ·  {result.model}  ·  {result.latency_ms:,} ms"
+            if result.usage is not None:
+                info += f"  ·  {result.usage:,} 토큰"
+            self.set_state(code, f"연결됨  ·  {result.model}  ·  {result.latency_ms:,} ms", "good")
+            self.states[code].setToolTip(info)
             if job.test:
                 self.notify(f"연결 성공  ·  {info}", "good")
             else:
                 self.bubble(result.text, False)
-                self.feed.addWidget(label(info, "note"))
-                self.notify("답변 완료", "good")
+                badge = label(info, "replyInfo")
+                badge.setProperty("assistant", code)
+                badge.setWordWrap(True)
+                self.feed.addWidget(badge, 0, Qt.AlignmentFlag.AlignLeft)
+                self.notify(f"비서 {code}  ·  {NAMES[code]} 답변 완료", "good")
+        self.update_controls()
         self.input.setFocus()
 
     def setup_desktop(self):

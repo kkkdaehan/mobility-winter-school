@@ -2,9 +2,9 @@
 
 ## Windows AI 비서
 
-다른 작업을 하면서 단축키로 작은 대화창을 열고 Gemini에 질문하는 Windows 앱입니다. 네트워크 응답을 기다리는 동안에도 창을 조작할 수 있도록 화면과 API 호출을 분리했습니다.
+작은 대화창에서 목표와 기획을 검토할 때는 Gemini를, 구현 순서와 확인 방법이 필요할 때는 Groq를 선택합니다. 한쪽 키가 없어도 다른 비서에 질문할 수 있도록 연결 상태를 따로 관리합니다.
 
-- [실행 방법과 사용 기술](01-windows-assistant/README.md) · [화면 코드](01-windows-assistant/app.py) · [Gemini 연결](01-windows-assistant/gemini_client.py)
+- [실행 방법과 직접 확인표](01-windows-assistant/README.md) · [화면 코드](01-windows-assistant/app.py) · [비서별 호출](01-windows-assistant/services/api_client.py) · [공통 통신](01-windows-assistant/gemini_client.py)
 - [의존성 목록](01-windows-assistant/requirements.txt) · [동작 테스트](01-windows-assistant/tests) · [변경 기록](CHANGELOG.md)
 
-Windows에서 오프라인 테스트 16개를 통과했고, Gemini에 질문 한 건을 보내 대기 표시와 답변 수신을 확인했습니다. 이때 앱에 표시된 응답 시간은 3,326 ms이고 총 사용량은 129토큰이었습니다.
+실습 01에서 오프라인 테스트 16개와 Gemini 실제 응답 1건을 확인했습니다. 실습 02의 A/B 전환과 실제 응답, 키 누락 시 동작은 아직 실행 검증 전입니다.
