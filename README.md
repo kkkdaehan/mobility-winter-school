@@ -7,4 +7,4 @@
 - [실행 방법과 사용 기술](01-windows-assistant/README.md) · [화면 코드](01-windows-assistant/app.py) · [Gemini 연결](01-windows-assistant/gemini_client.py)
 - [의존성 목록](01-windows-assistant/requirements.txt) · [동작 테스트](01-windows-assistant/tests) · [변경 기록](CHANGELOG.md)
 
-Windows에서 앱 실행과 오프라인 테스트 16개 통과를 확인했습니다. 실제 Gemini 응답은 API 키 설정 후 확인할 예정입니다.
+Windows에서 오프라인 테스트 16개를 통과했고, Gemini에 질문 한 건을 보내 대기 표시와 답변 수신을 확인했습니다. 이때 앱에 표시된 응답 시간은 3,326 ms이고 총 사용량은 129토큰이었습니다.

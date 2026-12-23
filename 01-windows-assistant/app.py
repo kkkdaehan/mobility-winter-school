@@ -393,8 +393,10 @@ class MainWindow(QWidget):
             self.tray.show()
         try:
             import keyboard
+            # Consuming Alt can interfere with Hangul IME switching and other
+            # applications that use Alt-based input. Observe the chord only.
             self.hotkey = keyboard.add_hotkey("alt+space", self.toggle_requested.emit,
-                                              suppress=True, trigger_on_release=True)
+                                              suppress=False, trigger_on_release=True)
         except Exception:
             self.shortcut.setText("트레이로 열기" if self.tray else "단축키 없음")
 
