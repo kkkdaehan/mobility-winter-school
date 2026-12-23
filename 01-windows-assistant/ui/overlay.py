@@ -11,14 +11,14 @@ class Overlay(QWidget):
         self.drag_offset = None
         self.setWindowFlags(Qt.WindowType.FramelessWindowHint | Qt.WindowType.WindowStaysOnTopHint)
         self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground)
-        self.setMinimumSize(670, 500)
+        self.setMinimumSize(600, 440)
 
     def fit_card(self, position=None):
         screen = QApplication.screenAt(position) if isinstance(position, QPoint) else self.screen()
         area = (screen or QApplication.primaryScreen()).availableGeometry()
-        target = QSize(960, 780) if self.expanded else QSize(728, 592)
+        target = QSize(960, 780) if self.expanded else QSize(660, 572)
         self.resize(target.boundedTo(area.size()))
-        self.expand_btn.setText("축소" if self.expanded else "확장")
+        self.refresh_icons()
         if not isinstance(position, QPoint):
             position = area.center() - self.rect().center()
         self.move_inside(position, area)

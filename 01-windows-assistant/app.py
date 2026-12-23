@@ -4,16 +4,16 @@ import sys
 from pathlib import Path
 
 from dotenv import set_key
-from PySide6.QtCore import QEvent, QLockFile, QStandardPaths, Qt, QThread, QTimer, QUrl, Signal, Slot
+from PySide6.QtCore import QEvent, QSize, QLockFile, QStandardPaths, Qt, QThread, QTimer, QUrl, Signal, Slot
 from PySide6.QtGui import (QColor, QDesktopServices, QIcon, QKeySequence, QLinearGradient,
                            QPainter, QPainterPath, QPixmap, QShortcut)
 from PySide6.QtWidgets import (
-    QApplication, QButtonGroup, QCheckBox, QFileDialog, QMessageBox, QProgressBar, QDialog, QFrame, QHBoxLayout, QLabel, QLineEdit,
+    QApplication, QButtonGroup, QSizePolicy, QFileDialog, QMessageBox, QProgressBar, QDialog, QFrame, QHBoxLayout, QLabel, QLineEdit,
     QLayout, QMenu, QPushButton, QScrollArea, QStackedWidget, QSystemTrayIcon,
     QVBoxLayout, QWidget,
 )
 
-from ui.chat_widget import Bubble, segments, copy_button
+from ui.chat_widget import AnswerCard, Bubble, segments, copy_button
 from ui.floating_button import FloatingButton
 from ui.overlay import Overlay
 from services.history import DATABASE, ERRORS, History, completed_pair, title_for, now
@@ -25,7 +25,8 @@ from ui.profiles import ProfileDialog
 from chat_text import display_answer
 from gemini_client import NAMES, Reply, UserError, key_available, key_name, looks_like_key
 from services.api_client import call_a as ask, call_b
-from theme import load_theme, save_theme, stylesheet
+from ui.icons import icon
+from theme import COLORS, load_theme, save_theme, stylesheet
 
 ROOT = Path(__file__).resolve().parent
 CENTER = Qt.AlignmentFlag.AlignCenter
@@ -58,9 +59,9 @@ def star_icon():
     p.scale(3, 3)
     p.setPen(Qt.PenStyle.NoPen)
     gradient = QLinearGradient(6, 4, 53, 63)
-    gradient.setColorAt(0, QColor("#83ebdc"))
-    gradient.setColorAt(.53, QColor("#b6a7ff"))
-    gradient.setColorAt(1, QColor("#8e7cf6"))
+    gradient.setColorAt(0, QColor("#82c8ff"))
+    gradient.setColorAt(.53, QColor("#4777ec"))
+    gradient.setColorAt(1, QColor("#264bbc"))
     p.setBrush(gradient)
     p.drawRoundedRect(1, 1, 62, 62, 19, 19)
     for x, y, r in [(28, 35, 20), (46, 17, 7)]:
@@ -68,7 +69,7 @@ def star_icon():
         path.moveTo(x, y - r)
         for dx, dy in [(r, 0), (0, r), (-r, 0), (0, -r)]:
             path.quadTo(x, y, x + dx, y + dy)
-        p.fillPath(path, QColor("#191833"))
+        p.fillPath(path, QColor("#ffffff"))
     p.end()
     return QIcon(canvas)
 
@@ -188,7 +189,7 @@ class MainWindow(Overlay):
         outer.setContentsMargins(0, 0, 0, 0)
         outer.addWidget(frame)
         body = QVBoxLayout(frame)
-        body.setContentsMargins(18, 12, 18, 13)
+        body.setContentsMargins(16, 13, 16, 9)
         body.setSpacing(0)
         body.addLayout(self.header())
         body.addSpacing(10)
@@ -211,8 +212,6 @@ class MainWindow(Overlay):
         self.prompt_key()
         if self.history is None:
             self.notify("기록 파일을 열지 못했어요. 현재 대화는 메모리에만 유지돼요.", "warn")
-        elif self.history.notice and any(self.available.values()):
-            self.notify(self.history.notice + " 비서를 선택하고 질문하세요.")
         self.input.setFocus()
 
     def change_page(self, index):
@@ -240,8 +239,8 @@ class MainWindow(Overlay):
         self.render_chat()
         code = turns[-1]["assistant"].upper() if turns else self.selected
         self.select_agent(code if self.available.get(code) else self.selected)
-        if turns:
-            self.notify("기록을 불러왔어요. 다음 질문에는 현재 프로필을 적용해요.")
+        if turns and self.selected.lower() == turns[-1]["assistant"]:
+            self.notify("기록을 불러왔어요.", "good")
 
     def new_chat(self):
         self.load_chat(None, "", [])
@@ -284,19 +283,14 @@ class MainWindow(Overlay):
                 self.show_answer(turn)
 
     def show_answer(self, turn):
-        code = turn["assistant"].upper()
+        card = AnswerCard(turn, self.messages)
         for code_block, body in segments(turn["content"]):
             if code_block:
-                self.feed.addWidget(copy_button(body), 0, Qt.AlignmentFlag.AlignLeft)
-            self.bubble(body, False, code_block, code)
-        info = f"{code}  ·  {turn['provider']}  ·  {turn['model']}  ·  {turn['route']}"
-        if turn["latency_ms"] is not None:
-            info += f"  ·  {turn['latency_ms']:,} ms"
-        info += f"  ·  {turn['usage']:,} 토큰" if turn["usage"] is not None else "  ·  토큰 정보 없음"
-        badge = label(info, "replyInfo")
-        badge.setProperty("assistant", code)
-        badge.setWordWrap(True)
-        self.feed.addWidget(badge, 0, Qt.AlignmentFlag.AlignLeft)
+                card.body.addWidget(copy_button(body), 0, Qt.AlignmentFlag.AlignLeft)
+            self.bubble(body, False, code_block, card)
+        card.fit(self.scroll.viewport().width())
+        self.feed.addWidget(card, 0, Qt.AlignmentFlag.AlignLeft)
+        QTimer.singleShot(0, self, self.scroll_bottom)
 
     def save_reply(self, job, result):
         if not self.turns:
@@ -313,7 +307,7 @@ class MainWindow(Overlay):
         if self.unsaved:
             self.notify("기록 저장 실패 · 닫기 전에 대화를 내보내세요.", "warn")
         else:
-            self.notify(f"비서 {job.assistant} 답변 완료  ·  기록에 저장됨", "good")
+            self.notify("")
 
     def retry(self):
         test, code = self.retry_target
@@ -323,42 +317,85 @@ class MainWindow(Overlay):
 
     def header(self):
         header = QHBoxLayout()
-        header.setSpacing(5)
-        icon = label("")
-        icon.setPixmap(self.windowIcon().pixmap(30, 30))
-        header.addWidget(icon)
-        icon.setToolTip("상단을 드래그해서 이동")
+        header.setSpacing(2)
+        brand = label("Dual AI", "brand")
+        brand.setToolTip("상단을 드래그해서 이동")
+        mark = label("")
+        mark.setPixmap(self.windowIcon().pixmap(23, 23))
+        header.addWidget(mark)
+        header.addSpacing(4)
+        header.addWidget(brand)
+        header.addSpacing(10)
+
+        def segment():
+            box = QFrame()
+            box.setObjectName("segment")
+            row = QHBoxLayout(box)
+            row.setContentsMargins(3, 3, 3, 3)
+            row.setSpacing(1)
+            header.addWidget(box)
+            return row
+
+        choices = segment()
         for code, name in NAMES.items():
-            agent = button(f"{code}  {name}", "agent",
-                           lambda checked=False, c=code: self.select_agent(c))
+            agent = button(f"비서 {code}", "agent", lambda _, c=code: self.select_agent(c))
             agent.setCheckable(True)
-            agent.setProperty("assistant", code)
-            agent.setToolTip(f"비서 {code} · {name} 선택")
+            agent.setToolTip(f"{name} 선택")
+            agent.setAccessibleName(f"비서 {code} · {name}")
             self.agents[code] = agent
-            header.addWidget(agent)
-        header.addSpacing(8)
+            choices.addWidget(agent)
+        header.addSpacing(4)
+        tabs = segment()
         for index, name in enumerate(("대화", "문서", "기록")):
             tab = button(name, "tab")
             tab.setCheckable(True)
             tab.setChecked(index == 0)
             self.tabs.addButton(tab, index)
-            header.addWidget(tab)
+            tabs.addWidget(tab)
         self.tabs.idClicked.connect(self.change_page)
         header.addStretch()
-        self.settings_btn = button("⚙", "settings", self.edit_profiles)
-        self.settings_btn.setToolTip("비서 프로필 설정")
-        self.settings_btn.setAccessibleName("비서 프로필 설정")
-        header.addWidget(self.settings_btn)
-        self.theme_btn = button("", "theme", self.switch_theme)
-        header.addWidget(self.theme_btn)
-        self.expand_btn = button("확장", "theme", self.resize_card)
-        header.addWidget(self.expand_btn)
-        close = button("×", "close", self.close)
-        close.setFixedSize(32, 32)
-        close.setAccessibleName("창 닫기")
-        close.setToolTip("창 숨기기 · 완전히 종료하려면 트레이 메뉴를 사용하세요")
-        header.addWidget(close)
+
+        def tool(title, action=None):
+            btn = button("", "tool", action)
+            btn.setAccessibleName(title)
+            btn.setToolTip(title)
+            btn.setFixedSize(32, 32)
+            btn.setIconSize(QSize(18, 18))
+            header.addWidget(btn)
+            return btn
+
+        self.theme_btn = tool("테마", self.switch_theme)
+        self.settings_btn = tool("비서 프로필 설정", self.edit_profiles)
+        self.more_btn = tool("더보기")
+        menu = QMenu(self.more_btn)
+        self.stream = menu.addAction("스트리밍")
+        self.stream.setCheckable(True)
+        self.export_btn = menu.addAction("대화 내보내기…", self.export_chat)
+        menu.addSeparator()
+        self.key_btn = menu.addMenu("API 키 설정")
+        for code, name in NAMES.items():
+            self.key_btn.addAction(f"{code}   {name}", lambda checked=False, c=code: self.configure(c))
+        self.more_btn.setMenu(menu)
+        self.expand_btn = tool("확장", self.resize_card)
+        self.close_btn = tool("숨기기 · Esc", self.close)
         return header
+
+    def refresh_icons(self):
+        dark = self.theme == "dark"
+        color = COLORS["muted"][0 if dark else 1]
+        accent = COLORS["accent"][0 if dark else 1]
+        for btn, name in ((self.theme_btn, "sun" if dark else "moon"),
+                          (self.settings_btn, "gear"), (self.more_btn, "more"),
+                          (self.expand_btn, "shrink" if self.expanded else "expand"),
+                          (self.close_btn, "close")):
+            btn.setIcon(icon(name, color))
+        for btn, title in ((self.theme_btn, "라이트 모드" if dark else "다크 모드"),
+                           (self.expand_btn, "축소" if self.expanded else "확장")):
+            btn.setToolTip(title)
+            btn.setAccessibleName(title)
+        for btn, name in zip(self.quick, ("code", "api", "car")):
+            btn.setIcon(icon(name, accent))
+        self.new_btn.setIcon(icon("plus", accent))
 
     def edit_profiles(self):
         try:
@@ -374,8 +411,7 @@ class MainWindow(Overlay):
 
     def apply_theme(self):
         dark = self.theme == "dark"
-        self.theme_btn.setText("라이트" if dark else "다크")
-        self.theme_btn.setToolTip(self.theme_btn.text() + " 모드로 전환")
+        self.refresh_icons()
         if self.dark_action is not None:
             self.dark_action.setChecked(dark)
         self.setStyleSheet(stylesheet(self.theme))
@@ -418,51 +454,40 @@ class MainWindow(Overlay):
         self.progress.setFixedHeight(3)
         self.progress.hide()
         stack.addWidget(self.progress)
+        stack.addSpacing(9)
         examples = QHBoxLayout()
+        examples.setSpacing(8)
         self.quick = []
         for caption, question in (
             ("코드 예시", "두 수의 합을 구하는 파이썬 함수를 코드 블록으로 보여 줘."),
-            ("API 쉽게 이해하기", "API가 무엇인지 일상적인 예를 들어 쉽게 설명해 줘."),
-            ("자율주행 원리 알아보기", "자율주행차는 주변 물체를 어떻게 인식하는지 세 줄로 설명해 줘."),
+            ("API 개념", "API가 무엇인지 일상적인 예를 들어 쉽게 설명해 줘."),
+            ("자율주행 원리", "자율주행차는 주변 물체를 어떻게 인식하는지 세 줄로 설명해 줘."),
         ):
             chip = button(caption, "quick", lambda _, q=question: self.fill(q))
+            chip.setToolTip(question)
             self.quick.append(chip)
-            examples.addWidget(chip)
-        examples.addStretch()
-        self.stream = QCheckBox("스트리밍")
-        self.stream.setToolTip("답변을 생성하는 동안 도착한 부분부터 표시")
-        examples.addWidget(self.stream)
+            examples.addWidget(chip, 1)
         stack.addLayout(examples)
-        options = QHBoxLayout()
-        hint = label("현재 대화 전체가 선택한 서비스에 전달돼요.", "note")
-        options.addWidget(hint, 1)
-        self.export_btn = button("내보내기", "link", self.export_chat)
-        self.new_btn = button("＋ 새 대화", "link", self.new_chat)
-        options.addWidget(self.export_btn)
-        options.addWidget(self.new_btn)
-        stack.addLayout(options)
+        stack.addSpacing(9)
         composer = QFrame()
         composer.setObjectName("composer")
         bar = QHBoxLayout(composer)
-        bar.setContentsMargins(10, 9, 9, 9)
+        bar.setContentsMargins(8, 6, 6, 6)
         self.input = QLineEdit()
         self.input.setAccessibleName("비서에게 보낼 질문")
         self.input.setClearButtonEnabled(True)
         self.input.returnPressed.connect(lambda: self.submit())
-        self.send_btn = button("전송   ↑", "primary", lambda: self.submit())
+        self.send_btn = button("전송", "primary", lambda: self.submit())
+        self.send_btn.setToolTip("Enter로 전송 · 현재 대화가 선택한 서비스에 전달돼요.")
         self.send_btn.setEnabled(False)
         self.input.textChanged.connect(self.update_send)
-        caption = label("질문", "muted")
-        caption.setBuddy(self.input)
-        bar.addWidget(caption)
         bar.addWidget(self.input, 1)
-        self.shortcut = label("Alt + Space", "keycap")
-        self.shortcut.setToolTip("창 표시 및 숨기기")
-        bar.addWidget(self.shortcut)
         bar.addWidget(self.send_btn)
         stack.addWidget(composer)
-        stack.addSpacing(9)
-        bottom = QHBoxLayout()
+
+        self.notice = QWidget()
+        bottom = QHBoxLayout(self.notice)
+        bottom.setContentsMargins(4, 6, 0, 0)
         self.status = label("", "status")
         self.status.setWordWrap(True)
         bottom.addWidget(self.status, 1)
@@ -470,42 +495,47 @@ class MainWindow(Overlay):
         self.retry_btn.hide()
         self.input.textEdited.connect(self.retry_btn.hide)
         bottom.addWidget(self.retry_btn)
-        bottom.addWidget(label("Esc 숨기기 · 트레이로 열기", "note"))
-        stack.addLayout(bottom)
+        stack.addWidget(self.notice)
+        self.notice.hide()
+        self.notice_timer = QTimer(self)
+        self.notice_timer.setSingleShot(True)
+        self.notice_timer.timeout.connect(self.notice.hide)
+
         row = QHBoxLayout()
-        row.setSpacing(8)
-        row.setContentsMargins(0, 10, 0, 0)
-        for code in NAMES:
-            check = button(f"{code} 테스트", "check", lambda checked=False, c=code: self.submit(True, c))
+        row.setSpacing(6)
+        row.setContentsMargins(2, 6, 0, 0)
+        self.shortcut = label("Alt + Space", "keycap")
+        self.shortcut.setToolTip("창 열기 · Esc로 숨기기 · 트레이에서 종료")
+        row.addWidget(self.shortcut)
+        row.addStretch()
+        for code, name in NAMES.items():
+            check = button(f"{name} 테스트", "check", lambda checked=False, c=code: self.submit(True, c))
             self.checks[code] = check
             self.states[code] = label("", "connection")
-            self.states[code].setWordWrap(True)
+            row.addWidget(self.states[code])
             row.addWidget(check)
-            row.addWidget(self.states[code], 1)
+            row.addSpacing(6)
         self.test_btn = self.checks["A"]
-        self.key_btn = button("키 설정", "link")
-        menu = QMenu(self.key_btn)
-        for code, name in NAMES.items():
-            menu.addAction(f"{code}   {name}", lambda checked=False, c=code: self.configure(c))
-        self.key_btn.setMenu(menu)
-        row.addWidget(self.key_btn)
+        row.addStretch()
+        self.new_btn = button("새 대화", "link", self.new_chat)
+        self.new_btn.setAccessibleName("새 대화")
+        row.addWidget(self.new_btn)
         stack.addLayout(row)
         return page
 
     def welcome(self):
         widget = QWidget()
         layout = QVBoxLayout(widget)
-        layout.setSpacing(12)
+        layout.setContentsMargins(0, 0, 0, 0)
+        layout.setSpacing(14)
         layout.addStretch()
         logo = label("")
-        logo.setPixmap(self.windowIcon().pixmap(56, 56))
+        logo.setPixmap(self.windowIcon().pixmap(46, 46))
         layout.addWidget(logo, 0, CENTER)
-        layout.addWidget(label("무엇이 궁금한가요?", "title"), 0, CENTER)
-        self.intro = label("", "muted")
-        self.intro.setWordWrap(True)
-        self.intro.setAlignment(CENTER)
-        layout.addWidget(self.intro, 0, CENTER)
-        layout.addSpacing(6)
+        self.title = label("무엇이 궁금한가요?", "title")
+        self.title.setAlignment(CENTER)
+        self.title.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
+        layout.addWidget(self.title)
         layout.addStretch()
         return widget
 
@@ -515,6 +545,10 @@ class MainWindow(Overlay):
         self.input.setFocus()
 
     def notify(self, text, mode=""):
+        self.notice_timer.stop()
+        self.notice.setVisible(bool(text))
+        if mode == "good":
+            self.notice_timer.start(3200)
         self.status.setText(text)
         self.status.setProperty("mode", mode)
         self.status.style().unpolish(self.status)
@@ -522,8 +556,19 @@ class MainWindow(Overlay):
 
     def set_state(self, code, text, mode=""):
         widget = self.states[code]
-        widget.setText(text)
+        widget.setText("●")
+        widget.setAccessibleName(text)
         widget.setToolTip(text)
+        check = self.checks[code]
+        check.setToolTip(f"비서 {code} · {text} · 클릭하여 연결 테스트")
+        check.setAccessibleName(f"비서 {code} · {text} · 연결 테스트")
+        name = NAMES[code]
+        if mode == "good":
+            check.setText(f"{name} 연결됨")
+        elif mode == "warn":
+            check.setText(f"{name} 키 없음" if "키 없음" in text else f"{name} 재시도")
+        else:
+            check.setText(f"{name} 테스트")
         widget.setProperty("mode", mode)
         widget.style().unpolish(widget)
         widget.style().polish(widget)
@@ -557,13 +602,15 @@ class MainWindow(Overlay):
             btn.setChecked(c == code and ready)
         self.update_controls()
         if ready:
-            self.input.setPlaceholderText(f"{code} · {NAMES[code]}에게 질문하기")
-            self.intro.setText(f"비서 {code}  ·  {role}  ·  예시를 선택하거나 질문을 입력하세요.")
-            self.notify(f"선택한 비서  {code}   {NAMES[code]}  ·  {role}")
+            self.input.setPlaceholderText(f"{NAMES[code]}에게 질문하기")
+            self.input.setToolTip(f"{role} · Enter로 전송")
+            if self.turns and self.turns[-1]["assistant"] != code.lower():
+                self.notify(f"이전 문답도 {NAMES[code]}에 전달돼요. 분리하려면 새 대화를 시작하세요.")
+            else:
+                self.notify("")
         else:
-            self.input.setPlaceholderText("먼저 사용할 비서의 키를 등록하세요")
-            self.intro.setText("오른쪽 아래 ‘키 설정’에서 사용할 비서를 선택하세요.")
-            self.notify("사용 가능한 비서가 없어요. API 키를 등록해 주세요.", "warn")
+            self.input.setPlaceholderText("API 키를 등록해 주세요")
+            self.notify("더보기(…)에서 API 키를 설정하세요.", "warn")
         self.input.setFocus()
 
     def update_controls(self):
@@ -579,41 +626,46 @@ class MainWindow(Overlay):
         self.export_btn.setEnabled(bool(self.turns) and not self.busy)
         self.new_btn.setEnabled(not self.busy)
         self.settings_btn.setEnabled(not self.busy)
-        self.key_btn.setEnabled(not self.busy)
+        self.key_btn.menuAction().setEnabled(not self.busy)
         self.update_send()
 
     def configure(self, code):
         dialog = KeyDialog(self, code)
         if dialog.exec() == QDialog.DialogCode.Accepted:
             self.prompt_key(changed=code)
-            self.notify(f"{NAMES[code]} 키를 저장했어요. {code} 테스트로 확인해 보세요.", "good")
+            self.notify(f"{NAMES[code]} 키를 저장했어요. 하단에서 연결을 테스트하세요.", "good")
         dialog.field.clear()
         dialog.deleteLater()
 
-    def bubble(self, text, mine, code_block=False, assistant=None):
+    def bubble(self, text, mine, code_block=False, card=None):
         self.content.setCurrentIndex(1)
         preview, full = (text, text) if mine or code_block else display_answer(text)
-        item = Bubble(preview, mine, self.messages)
+        container = card.body if card else self.feed
+        item = Bubble(preview, mine, card or self.messages)
         if code_block:
             item.setObjectName("code")
-        if assistant:
-            item.setProperty("assistant", assistant)
-        item.fit(self.scroll.viewport().width())
+        if card:
+            card.bubbles.append(item)
+        else:
+            item.fit(self.scroll.viewport().width())
         side = Qt.AlignmentFlag.AlignRight if mine else Qt.AlignmentFlag.AlignLeft
-        self.feed.addWidget(item, 0, side)
+        container.addWidget(item, 0, side)
         if preview != full:
             more = button("전체 답변 보기", "expandReply")
             more.setCheckable(True)
 
             def expand(checked):
                 item.source = full if checked else preview
-                item.fit(self.scroll.viewport().width())
+                if card:
+                    card.fit(self.scroll.viewport().width())
+                else:
+                    item.fit(self.scroll.viewport().width())
                 more.setText("답변 접기" if checked else "전체 답변 보기")
                 self.feed.activate()
-                self.scroll.verticalScrollBar().setValue(item.y())
+                self.scroll.verticalScrollBar().setValue((card or item).y())
 
             more.toggled.connect(expand)
-            self.feed.addWidget(more, 0, Qt.AlignmentFlag.AlignLeft)
+            container.addWidget(more, 0, Qt.AlignmentFlag.AlignLeft)
         QTimer.singleShot(0, self, self.scroll_bottom)
 
     def eventFilter(self, watched, event):
@@ -622,14 +674,17 @@ class MainWindow(Overlay):
             if width != event.oldSize().width() and width > 0:
                 bar = self.scroll.verticalScrollBar()
                 at_bottom = bar.value() == bar.maximum()
-                for item in self.messages.findChildren(Bubble):
-                    item.fit(width)
+                for i in range(self.feed.count()):
+                    item = self.feed.itemAt(i).widget()
+                    if isinstance(item, (Bubble, AnswerCard)):
+                        item.fit(width)
                 if at_bottom:
                     QTimer.singleShot(0, self, self.scroll_bottom)
         return super().eventFilter(watched, event)
 
     def scroll_bottom(self):
         self.feed.activate()
+        self.messages.adjustSize()
         bar = self.scroll.verticalScrollBar()
         bar.setValue(bar.maximum())
 
@@ -659,7 +714,7 @@ class MainWindow(Overlay):
         self.update_controls()
         self.set_state(code, "연결 확인 중…" if test else "답변 작성 중…")
         message = "연결 확인 중…" if test else "답변을 작성하고 있어요…"
-        self.notify(f"비서 {code}  ·  {NAMES[code]}  ·  {message}")
+        self.notify(f"{NAMES[code]}  ·  {message}")
         self.worker = Request(code, question, test, self)
         self.worker.partial.connect(self.on_partial)
         self.worker.finished.connect(self.on_finished)
@@ -712,7 +767,7 @@ class MainWindow(Overlay):
             self.set_state(code, f"연결됨  ·  {result.model}  ·  {result.latency_ms:,} ms", "good")
             self.states[code].setToolTip(info)
             if job.test:
-                self.notify(f"연결 성공  ·  {info}", "good")
+                self.notify(f"{NAMES[code]} 연결 성공  ·  {result.model}  ·  {result.latency_ms:,} ms", "good")
             else:
                 self.save_reply(job, result)
         self.update_controls()

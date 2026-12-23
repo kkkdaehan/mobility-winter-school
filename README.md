@@ -15,4 +15,4 @@
 - [실행 방법과 직접 확인표](01-windows-assistant/README.md) · [화면 코드](01-windows-assistant/app.py) · [비서별 호출](01-windows-assistant/services/api_client.py) · [공통 통신](01-windows-assistant/gemini_client.py)
 - [의존성 목록](01-windows-assistant/requirements.txt) · [동작 테스트](01-windows-assistant/tests) · [변경 기록](CHANGELOG.md)
 
-실습 01에서 오프라인 테스트 16개와 Gemini 실제 응답 1건을 확인했습니다. 실습 02~04를 합친 현재 버전은 정적 구조만 확인했습니다. 실제 API 응답, 화면 동작과 기록 복원은 실행 검증 전입니다.
+10회차에서 오프라인 테스트 18개가 통과했습니다. 임시 사본에서 기본·확장 창, 두 테마와 모의 답변을 확인했습니다. 실제 API 응답과 재시작 후 기록 복원은 이번 검증에서 제외했습니다.

@@ -11,6 +11,7 @@ from unittest.mock import patch
 os.environ["QT_QPA_PLATFORM"] = "offscreen"
 
 from PySide6.QtCore import Qt
+from PySide6.QtGui import QFontDatabase
 from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QApplication, QLabel
 
@@ -22,6 +23,11 @@ class MainWindowTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         cls.qt = QApplication.instance() or QApplication([])
+        # Windows의 offscreen 플러그인은 시스템 글꼴을 자동으로 불러오지 않는다.
+        if os.name == "nt":
+            fonts = Path(os.environ["WINDIR"]) / "Fonts"
+            for filename in ("malgun.ttf", "malgunbd.ttf", "segoeui.ttf", "segoeuib.ttf"):
+                QFontDatabase.addApplicationFont(str(fonts / filename))
 
     def setUp(self):
         self.ask = self.enterContext(patch.object(app, "ask"))
@@ -45,6 +51,41 @@ class MainWindowTests(unittest.TestCase):
 
     def messages(self):
         return "\n".join(label.text() for label in self.window.messages.findChildren(QLabel))
+
+    def test_compact_welcome_and_options(self):
+        self.open_window()
+        self.window.resize(self.window.minimumSize())
+        self.qt.processEvents()
+        title = self.window.title
+        self.assertTrue(title.isVisible())
+        self.assertGreaterEqual(title.height(), title.sizeHint().height())
+        self.assertGreaterEqual(title.width(), title.fontMetrics().horizontalAdvance(title.text()))
+        self.assertFalse(self.window.notice.isVisible())
+        self.assertIn(self.window.stream, self.window.more_btn.menu().actions())
+        self.assertFalse(self.window.export_btn.isEnabled())
+
+    def test_answer_fits_after_resize_and_theme_change(self):
+        self.open_window()
+        self.ask.return_value = Reply("한글 문장으로 답변 줄바꿈을 확인합니다. " * 8,
+                                      "gemini-3.5-flash-lite", 1850, 200)
+        self.window.input.setText("기획안을 알려 줘.")
+        self.window.send_btn.click()
+        self.wait_until(lambda: not self.window.busy)
+        self.assertTrue(self.window.export_btn.isEnabled())
+        card = self.window.messages.findChild(app.AnswerCard)
+        self.assertIsNotNone(card)
+        for theme, width in (("light", 600), ("dark", 920), ("light", 660)):
+            self.window.theme = theme
+            self.window.apply_theme()
+            self.window.resize(width, 550)
+            QTest.qWait(40)
+            self.assertLessEqual(card.width(), self.window.scroll.viewport().width())
+            self.assertEqual(card.detail.text(), "gemini-3.5-flash-lite")
+            for field in card.findChildren(QLabel):
+                self.assertTrue(card.rect().contains(field.geometry()))
+                self.assertGreaterEqual(field.height(), field.fontMetrics().height())
+            for body in card.bubbles:
+                self.assertGreaterEqual(body.height(), body.heightForWidth(body.width()))
 
     def test_blank_input_is_ignored(self):
         self.open_window()

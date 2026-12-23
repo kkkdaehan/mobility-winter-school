@@ -33,7 +33,7 @@ class ProfileDialog(QDialog):
                 field.setAccessibleName(caption)
                 form.addRow(caption, field)
                 self.inputs[code][key] = field
-            self.notes[code] = QLabel(owner.states[code].text())
+            self.notes[code] = QLabel(owner.states[code].toolTip())
             self.notes[code].setTextFormat(Qt.TextFormat.PlainText)
             self.notes[code].setWordWrap(True)
             form.addRow(self.notes[code])
@@ -93,7 +93,7 @@ class ProfileDialog(QDialog):
     def test(self):
         code = self.code()
         self.owner.submit(True, code)
-        self.notes[code].setText(self.owner.states[code].text())
+        self.notes[code].setText(self.owner.states[code].toolTip())
         self.update_check()
 
     def finished_check(self, code, text):

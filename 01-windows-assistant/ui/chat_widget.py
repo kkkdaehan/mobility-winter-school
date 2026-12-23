@@ -3,7 +3,8 @@ import re
 
 from PySide6.QtCore import Qt, QTimer
 from PySide6.QtGui import QKeySequence
-from PySide6.QtWidgets import QApplication, QLabel, QMenu, QPushButton
+from PySide6.QtWidgets import (QApplication, QFrame, QHBoxLayout, QLabel, QMenu,
+                               QPushButton, QVBoxLayout)
 
 PLAIN = Qt.TextFormat.PlainText
 
@@ -74,9 +75,14 @@ class Bubble(QLabel):
     def fit(self, available):
         self.ensurePolished()
         metrics = self.fontMetrics()
-        limit = max(80, int(available * .78))
+        inside = isinstance(self.parentWidget(), AnswerCard)
+        limit = max(80, available if inside else int(available * .78))
         width = min(limit, 40 + max((metrics.horizontalAdvance(s)
                                      for s in self.source.splitlines()), default=0))
+        if inside:
+            width = limit
+        self.setMinimumHeight(0)
+        self.setMaximumHeight(16777215)
         self.setFixedWidth(width)
 
         def wrap_token(match):
@@ -89,5 +95,61 @@ class Bubble(QLabel):
         shown = re.sub(r"\S+", wrap_token, self.source)
         if shown != self.text():
             self.setText(shown)
-        self.setFixedHeight(max(self.heightForWidth(width) + 4, metrics.height() + 28))
+        padding = 4 if inside and self.objectName() == "answer" else 28
+        self.setFixedHeight(max(self.heightForWidth(width) + 4, metrics.height() + padding))
+        self.updateGeometry()
+
+
+class AnswerCard(QFrame):
+    """메타데이터는 짧은 항목으로 나누고 경로와 원본 모델명은 도움말에 둔다."""
+    def __init__(self, turn, parent):
+        super().__init__(parent)
+        self.setObjectName("response")
+        self.body = QVBoxLayout(self)
+        self.body.setContentsMargins(14, 12, 14, 12)
+        self.body.setSpacing(9)
+        row = self.meta = QHBoxLayout()
+        row.setSpacing(6)
+        self.body.addLayout(row)
+        code = turn["assistant"].upper()
+
+        def badge(text, name):
+            widget = QLabel(self)
+            widget.setTextFormat(PLAIN)
+            widget.setObjectName(name)
+            widget.setProperty("assistant", code)
+            widget.setText(text)
+            row.addWidget(widget)
+            return widget
+
+        badge(f"비서 {code}", "replyInfo")
+        provider = {"gemini": "Gemini", "groq": "Groq"}.get(turn["provider"], "AI")
+        badge(provider, "provider")
+        self.model = str(turn["model"] or "")
+        self.detail = badge("", "model")
+        self.detail.setToolTip(f"{self.model} · {turn['route']}")
+        row.addStretch()
+        if turn["latency_ms"] is not None:
+            badge(f"{turn['latency_ms'] / 1000:.2f}초", "latency")
+        if turn["usage"] is not None:
+            badge(f"{turn['usage']:,} 토큰", "tokens")
+        self.bubbles = []
+
+    def fit(self, available):
+        width = max(300, int(available * .82))
+        self.setFixedWidth(width)
+        room = width - 32
+        for i in range(self.meta.count()):
+            field = self.meta.itemAt(i).widget()
+            if field is None:
+                continue
+            field.ensurePolished()
+            if field is not self.detail:
+                room -= field.sizeHint().width() + self.meta.spacing()
+        self.detail.setText(self.detail.fontMetrics().elidedText(
+            self.model, Qt.TextElideMode.ElideMiddle, max(0, room)))
+        for item in self.bubbles:
+            item.fit(width - 30)
+        self.body.invalidate()
+        self.setFixedHeight(self.body.sizeHint().height() + 2)
         self.updateGeometry()
