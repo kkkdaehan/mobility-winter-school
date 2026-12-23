@@ -1,4 +1,4 @@
-"""Windows AI 비서 · 실습 02. 실행은 python app.py."""
+"""Windows AI 비서 · 실습 03. 실행은 python app.py."""
 import os
 import re
 import sys
@@ -14,6 +14,9 @@ from PySide6.QtWidgets import (
     QVBoxLayout, QWidget,
 )
 
+from agents.agent import profiles
+from agents.router import route
+from ui.profiles import ProfileDialog
 from chat_text import display_answer
 from gemini_client import NAMES, Reply, UserError, key_available, key_name
 from services.api_client import call_a as ask, call_b
@@ -119,6 +122,7 @@ class Request(QThread):
     """작업 스레드는 네트워크 요청만 처리한다. 화면은 메인 스레드에서 갱신한다."""
     def __init__(self, assistant, question, test, parent):
         super().__init__(parent)
+        self.route = route(assistant)
         self.assistant = assistant
         self.question = question
         self.test = test
@@ -202,6 +206,7 @@ class MainWindow(QWidget):
         self.setWindowIcon(star_icon())
         self.resize(720, 560)
         self.theme = load_theme()
+        self.settings_dialog = None
         self.dark_action = None
         self.busy = self.quitting = False
         self.selected = "A"
@@ -254,6 +259,10 @@ class MainWindow(QWidget):
         self.shortcut = label("Alt + Space", "keycap")
         self.shortcut.setToolTip("창 표시 및 숨기기")
         header.addWidget(self.shortcut)
+        self.settings_btn = button("⚙", "settings", self.edit_profiles)
+        self.settings_btn.setToolTip("비서 프로필 설정")
+        self.settings_btn.setAccessibleName("비서 프로필 설정")
+        header.addWidget(self.settings_btn)
         self.theme_btn = button("", "theme", self.switch_theme)
         header.addWidget(self.theme_btn)
         close = button("×", "close", self.close)
@@ -262,6 +271,18 @@ class MainWindow(QWidget):
         close.setToolTip("창 숨기기 · 완전히 종료하려면 트레이 메뉴를 사용하세요")
         header.addWidget(close)
         return header
+
+    def edit_profiles(self):
+        try:
+            data = profiles()
+        except UserError as exc:
+            self.notify(str(exc), "warn")
+            return
+        dialog = ProfileDialog(self, data)
+        self.settings_dialog = dialog
+        dialog.exec()
+        self.settings_dialog = None
+        dialog.deleteLater()
 
     def apply_theme(self):
         dark = self.theme == "dark"
@@ -411,7 +432,11 @@ class MainWindow(QWidget):
     def select_agent(self, code):
         self.selected = code
         ready = self.available[code]
-        role = "기획·분석" if code == "A" else "실행·기술"
+        try:
+            profile = profiles()[code]
+            role = (profile["name"][:10] + " · " + profile["role"][:16]).replace("\n", " ")
+        except UserError:
+            role = "프로필 파일 확인 필요"
         for c, btn in self.agents.items():
             btn.setChecked(c == code and ready)
         self.update_controls()
@@ -429,6 +454,7 @@ class MainWindow(QWidget):
         for code, exists in self.available.items():
             self.agents[code].setEnabled(exists and not self.busy)
             self.checks[code].setEnabled(exists and not self.busy)
+        self.settings_btn.setEnabled(not self.busy)
         self.key_btn.setEnabled(not self.busy)
         self.update_send()
 
@@ -525,7 +551,7 @@ class MainWindow(QWidget):
                 self.input.setText(job.question)
         else:
             result = job.reply
-            info = f"비서 {code}  ·  {result.provider}  ·  {result.model}  ·  {result.latency_ms:,} ms"
+            info = f"비서 {code}  ·  {job.route}  ·  {result.provider}  ·  {result.model}  ·  {result.latency_ms:,} ms"
             if result.usage is not None:
                 info += f"  ·  {result.usage:,} 토큰"
             else:
@@ -542,6 +568,8 @@ class MainWindow(QWidget):
                 self.feed.addWidget(badge, 0, Qt.AlignmentFlag.AlignLeft)
                 self.notify(f"비서 {code}  ·  {NAMES[code]} 답변 완료", "good")
         self.update_controls()
+        if self.settings_dialog and job.test:
+            self.settings_dialog.finished_check(code, self.status.text())
         self.input.setFocus()
 
     def setup_desktop(self):
