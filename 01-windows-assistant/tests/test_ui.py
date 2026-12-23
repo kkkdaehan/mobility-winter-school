@@ -178,6 +178,29 @@ class MainWindowTests(unittest.TestCase):
             self.assertTrue((Path(directory) / ".env").is_file())
             self.ask.assert_not_called()
 
+    def test_repeated_activation_shows_one_window_and_preserves_input(self):
+        self.open_window()
+        self.window.input.setText("작성 중인 질문")
+        self.window.hide()
+        self.window.bring_forward()
+        self.window.bring_forward()
+        self.qt.processEvents()
+        self.assertTrue(self.window.isVisible())
+        self.assertEqual(self.window.input.text(), "작성 중인 질문")
+        self.ask.assert_not_called()
+
+    def test_desktop_waits_for_user_input_before_key_check(self):
+        with patch.object(app.MainWindow, "setup_desktop"), patch.object(app, "DATABASE", ":memory:"), \
+                patch("ui.overlay.QSettings", return_value=None):
+            w = app.MainWindow()
+            self.addCleanup(w.close)
+            w.bring_forward()
+            self.key.assert_not_called()
+            QTest.keyClick(w.input, Qt.Key.Key_A)
+            self.assertEqual(self.key.call_count, 2)
+            self.assertTrue(w.agents["A"].isEnabled())
+            self.ask.assert_not_called()
+
     def test_tray_toggle_without_service(self):
         self.open_window()
         trigger = app.QSystemTrayIcon.ActivationReason.Trigger

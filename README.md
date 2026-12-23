@@ -15,4 +15,4 @@
 - [실행 방법과 직접 확인표](01-windows-assistant/README.md) · [화면 코드](01-windows-assistant/app.py) · [비서별 호출](01-windows-assistant/services/api_client.py) · [공통 통신](01-windows-assistant/gemini_client.py)
 - [의존성 목록](01-windows-assistant/requirements.txt) · [동작 테스트](01-windows-assistant/tests) · [변경 기록](CHANGELOG.md)
 
-10회차에서 오프라인 테스트 18개가 통과했습니다. 임시 사본에서 기본·확장 창, 두 테마와 모의 답변을 확인했습니다. 실제 API 응답과 재시작 후 기록 복원은 이번 검증에서 제외했습니다.
+11회차에서 오프라인 테스트 20개가 통과했습니다. Windows 바로가기를 다시 실행하면 숨겨 둔 기존 창이 열리는 것을 확인했습니다. 실제 API 응답과 재시작 후 기록 복원은 이번 검증에서 제외했습니다.

@@ -2,9 +2,11 @@
 import os
 import sys
 from pathlib import Path
+from zlib import crc32
 
 from dotenv import set_key
 from PySide6.QtCore import QEvent, QSize, QLockFile, QStandardPaths, Qt, QThread, QTimer, QUrl, Signal, Slot
+from PySide6.QtNetwork import QLocalServer, QLocalSocket
 from PySide6.QtGui import (QColor, QDesktopServices, QIcon, QKeySequence, QLinearGradient,
                            QPainter, QPainterPath, QPixmap, QShortcut)
 from PySide6.QtWidgets import (
@@ -207,9 +209,19 @@ class MainWindow(Overlay):
         self.toggle_requested.connect(self.toggle, Qt.ConnectionType.QueuedConnection)
         self.apply_theme()
         self.restore_position()
+        self.keys_pending = desktop
         if desktop:
             self.setup_desktop()
-        self.prompt_key()
+            # 바로가기로 창을 표시하는 단계에서는 인증 파일을 열지 않는다.
+            self.available = {code: True for code in NAMES}
+            for code in NAMES:
+                self.set_state(code, "연결 미확인")
+            self.select_agent(self.selected)
+            for control in (self.input, *self.agents.values(), *self.checks.values(),
+                            self.settings_btn, *self.quick):
+                control.installEventFilter(self)
+        else:
+            self.prompt_key()
         if self.history is None:
             self.notify("기록 파일을 열지 못했어요. 현재 대화는 메모리에만 유지돼요.", "warn")
         self.input.setFocus()
@@ -574,6 +586,9 @@ class MainWindow(Overlay):
         widget.style().polish(widget)
 
     def prompt_key(self, changed=None):
+        if self.keys_pending:
+            self.keys_pending = False
+            self.available.clear()
         for code in NAMES:
             exists = key_available(code)
             if code == changed or self.available.get(code) != exists:
@@ -669,6 +684,11 @@ class MainWindow(Overlay):
         QTimer.singleShot(0, self, self.scroll_bottom)
 
     def eventFilter(self, watched, event):
+        if (event.type() in (QEvent.Type.MouseButtonPress, QEvent.Type.KeyPress)
+                and getattr(self, "keys_pending", False) and watched is not self.scroll.viewport()):
+            self.prompt_key()
+            if not watched.isEnabled():
+                return True
         if event.type() == QEvent.Type.Resize and watched is self.scroll.viewport():
             width = event.size().width()
             if width != event.oldSize().width() and width > 0:
@@ -693,6 +713,8 @@ class MainWindow(Overlay):
         self.send_btn.setEnabled(ready and bool(self.input.text().strip()) and not self.busy)
 
     def submit(self, test=False, target=None):
+        if self.keys_pending:
+            self.prompt_key()
         question = "" if test else self.input.text().strip()
         if self.busy or (not test and not question):
             return
@@ -814,14 +836,26 @@ class MainWindow(Overlay):
         if self.isVisible():
             self.hide()
         else:
-            self.fit_card(self.pos())
-            self.showNormal()
-            self.raise_()
-            self.activateWindow()
-            if self.pages.currentIndex() == 0:
-                self.input.setFocus()
-            else:
-                self.records.search.setFocus()
+            self.bring_forward()
+
+    @Slot()
+    def bring_forward(self):
+        """바로가기를 다시 누르면 보이는 창도 숨기지 않고 앞으로 가져온다."""
+        if self.quitting:
+            return
+        dialog = QApplication.activeModalWidget()
+        if dialog:
+            dialog.raise_()
+            dialog.activateWindow()
+            return
+        self.fit_card(self.pos())
+        self.showNormal()
+        self.raise_()
+        self.activateWindow()
+        if self.pages.currentIndex() == 0:
+            self.input.setFocus()
+        else:
+            self.records.search.setFocus()
 
     def closeEvent(self, event):
         if (self.tray or self.orb) and not self.quitting:
@@ -868,17 +902,64 @@ class MainWindow(Overlay):
             QApplication.quit()
 
 
+def request_activation(name, lock):
+    # 다른 프로세스의 창이 포커스를 받을 수 있게 기존 앱에만 권한을 넘긴다.
+    if sys.platform == "win32":
+        import ctypes
+        pid, _, _ = lock.getLockInfo()
+        if pid > 0:
+            ctypes.windll.user32.AllowSetForegroundWindow(pid)
+    socket = QLocalSocket()
+    for _ in range(20):
+        socket.connectToServer(name)
+        if socket.waitForConnected(100):
+            return socket.waitForReadyRead(3000) and bytes(socket.readAll()) == b"shown"
+        socket.abort()
+        QThread.msleep(50)
+    return False
+
+
 def main():
     qt = QApplication(sys.argv)
     qt.setApplicationName("모빌리티 AI 비서")
     lock = QLockFile(str(ROOT / ".assistant.lock"))
+    name = f"DualAssistant-{crc32(os.fsencode(os.path.normcase(ROOT))):08x}"
     if not lock.tryLock(0):
-        QMessageBox.information(None, "AI 비서", "이미 실행 중이거나 폴더에 쓸 수 없어요. 트레이 또는 원형 버튼을 확인하세요.")
+        if lock.error() == QLockFile.LockError.LockFailedError:
+            if request_activation(name, lock):
+                return 0
+            reason = "실행 중인 비서가 응답하지 않아요. 트레이에서 종료한 뒤 다시 열어 주세요."
+        else:
+            reason = "프로젝트 폴더에 실행 잠금 파일을 만들 수 없어요. 쓰기 권한을 확인해 주세요."
+        QMessageBox.warning(None, "AI 비서", reason)
         return 1
+
+    server = QLocalServer()
+    server.setSocketOptions(QLocalServer.SocketOption.UserAccessOption)
+    if not server.listen(name):
+        QMessageBox.warning(None, "AI 비서", "창 호출 기능을 시작하지 못했어요. 다시 실행해 주세요.")
+        return 1
+
     window = MainWindow()
+
+    def activate():
+        while server.hasPendingConnections():
+            peer = server.nextPendingConnection()
+            window.bring_forward()
+            peer.write(b"shown")
+            peer.flush()
+            peer.disconnectFromServer()
+            peer.deleteLater()
+
+    server.newConnection.connect(activate)
     qt.setQuitOnLastWindowClosed(False)
-    window.show()
-    return qt.exec()
+    window.bring_forward()
+    activate()
+    try:
+        return qt.exec()
+    finally:
+        server.close()
+        lock.unlock()
 
 
 if __name__ == "__main__":
