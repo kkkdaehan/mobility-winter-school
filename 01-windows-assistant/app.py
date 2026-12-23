@@ -15,6 +15,7 @@ from PySide6.QtWidgets import (
 
 from gemini_client import NAMES, Reply, UserError, key_available, key_name
 from services.api_client import call_a as ask, call_b
+from theme import load_theme, save_theme, stylesheet
 
 ROOT = Path(__file__).resolve().parent
 CENTER = Qt.AlignmentFlag.AlignCenter
@@ -148,7 +149,8 @@ class MainWindow(QWidget):
         self.setWindowTitle("모빌리티 AI 비서")
         self.setWindowIcon(star_icon())
         self.resize(720, 560)
-        self.setStyleSheet((ROOT / "style.qss").read_text(encoding="utf-8"))
+        self.theme = load_theme()
+        self.dark_action = None
         self.busy = self.quitting = False
         self.selected = "A"
         self.available = {}
@@ -175,6 +177,7 @@ class MainWindow(QWidget):
         self.escape = QShortcut(QKeySequence("Esc"), self)
         self.escape.activated.connect(self.hide)
         self.toggle_requested.connect(self.toggle, Qt.ConnectionType.QueuedConnection)
+        self.apply_theme()
         if desktop:
             self.setup_desktop()
         self.prompt_key()
@@ -199,12 +202,30 @@ class MainWindow(QWidget):
         self.shortcut = label("Alt + Space", "keycap")
         self.shortcut.setToolTip("창 표시 및 숨기기")
         header.addWidget(self.shortcut)
+        self.theme_btn = button("", "theme", self.switch_theme)
+        header.addWidget(self.theme_btn)
         close = button("×", "close", self.close)
         close.setFixedSize(32, 32)
         close.setAccessibleName("창 닫기")
         close.setToolTip("창 숨기기 · 완전히 종료하려면 트레이 메뉴를 사용하세요")
         header.addWidget(close)
         return header
+
+    def apply_theme(self):
+        dark = self.theme == "dark"
+        self.theme_btn.setText("라이트 모드" if dark else "다크 모드")
+        self.theme_btn.setToolTip(self.theme_btn.text() + "로 전환")
+        if self.dark_action is not None:
+            self.dark_action.setChecked(dark)
+        self.setStyleSheet(stylesheet(self.theme))
+
+    def switch_theme(self):
+        self.theme = "light" if self.theme == "dark" else "dark"
+        self.apply_theme()
+        try:
+            save_theme(self.theme)
+        except (OSError, ValueError):
+            self.notify("테마를 적용했지만 저장하지 못했어요. 설정 파일을 확인해 주세요.", "warn")
 
     def chat_page(self):
         page = QWidget()
@@ -453,6 +474,11 @@ class MainWindow(QWidget):
             self.tray.setToolTip("모빌리티 AI 비서")
             menu = QMenu(self)
             menu.addAction("표시 / 숨기기", self.toggle)
+            self.dark_action = menu.addAction("다크 모드")
+            self.dark_action.setCheckable(True)
+            self.dark_action.setChecked(self.theme == "dark")
+            self.dark_action.triggered.connect(self.switch_theme)
+            menu.addSeparator()
             menu.addAction("종료", self.quit_app)
             self.tray.setContextMenu(menu)
             self.tray.activated.connect(self.tray_action)
@@ -499,14 +525,22 @@ class MainWindow(QWidget):
     def quit_app(self):
         self.quitting = True
         self.hide()
-        if self.busy:
-            return  # 진행 중인 작업이 끝나면 on_finished에서 종료한다.
         if self.hotkey is not None:
-            import keyboard
-            keyboard.remove_hotkey(self.hotkey)
+            try:
+                import keyboard
+                keyboard.remove_hotkey(self.hotkey)
+            except Exception:
+                # 단축키가 이미 해제된 경우에도 트레이와 앱을 정리한다.
+                pass
             self.hotkey = None
         if self.tray:
             self.tray.hide()
+        if self.busy:
+            # 실행 중인 네트워크 작업을 강제로 종료하지 않는다.
+            # finished 신호가 오면 on_finished가 이 메서드를 다시 호출한다.
+            self.worker.requestInterruption()
+            self.worker.quit()
+            return
         QApplication.quit()
 
 
