@@ -1,19 +1,22 @@
-"""Windows AI 비서 · 실습 03. 실행은 python app.py."""
+"""Windows AI 비서 · 실습 04. 실행은 python app.py."""
 import os
 import re
 import sys
 from pathlib import Path
 
 from dotenv import set_key
-from PySide6.QtCore import QEvent, Qt, QThread, QTimer, QUrl, Signal, Slot
+from PySide6.QtCore import QEvent, QStandardPaths, Qt, QThread, QTimer, QUrl, Signal, Slot
 from PySide6.QtGui import (QColor, QDesktopServices, QIcon, QKeySequence, QLinearGradient,
                            QPainter, QPainterPath, QPixmap, QShortcut)
 from PySide6.QtWidgets import (
-    QApplication, QButtonGroup, QDialog, QFrame, QHBoxLayout, QLabel, QLineEdit,
+    QApplication, QButtonGroup, QFileDialog, QMessageBox, QProgressBar, QDialog, QFrame, QHBoxLayout, QLabel, QLineEdit,
     QLayout, QMenu, QPushButton, QScrollArea, QStackedWidget, QSystemTrayIcon,
     QVBoxLayout, QWidget,
 )
 
+from services.history import DATABASE, ERRORS, History, completed_pair, title_for, now
+from services.export import filename, transcript
+from ui.history_panel import HistoryPanel
 from agents.agent import profiles
 from agents.router import route
 from ui.profiles import ProfileDialog
@@ -126,13 +129,16 @@ class Request(QThread):
         self.assistant = assistant
         self.question = question
         self.test = test
+        self.started_at = now()
+        self.context = tuple(parent.turns) if not test else ()
         self.reply: Reply | None = None
         self.error = ""
 
     def run(self):
         try:
             call = ask if self.assistant == "A" else call_b
-            self.reply = call(self.question, test=self.test)
+            options = {"history": self.context} if self.context else {}
+            self.reply = call(self.question, test=self.test, **options)
         except UserError as exc:
             self.error = str(exc)
         except Exception:
@@ -207,6 +213,12 @@ class MainWindow(QWidget):
         self.resize(720, 560)
         self.theme = load_theme()
         self.settings_dialog = None
+        self.turns, self.cid, self.chat_title = [], None, ""
+        self.unsaved = False
+        try:
+            self.history = History(DATABASE if desktop else ":memory:")
+        except ERRORS:
+            self.history = None
         self.dark_action = None
         self.busy = self.quitting = False
         self.selected = "A"
@@ -226,10 +238,13 @@ class MainWindow(QWidget):
         body.addLayout(self.header())
         body.addSpacing(10)
         self.pages.addWidget(self.chat_page())
-        for text in ("문서 검색은 2일차에 활성화됩니다.", "대화 기록은 실습 04에서 활성화됩니다."):
-            page = label(text, "muted")
-            page.setAlignment(CENTER)
-            self.pages.addWidget(page)
+        page = label("문서 검색은 2일차에 활성화됩니다.", "muted")
+        page.setAlignment(CENTER)
+        self.pages.addWidget(page)
+        self.tabs.button(1).setEnabled(False)
+        self.tabs.button(1).setToolTip("2일차 문서 검색")
+        self.records = HistoryPanel(self)
+        self.pages.addWidget(self.records)
         body.addWidget(self.pages, 1)
         self.escape = QShortcut(QKeySequence("Esc"), self)
         self.escape.activated.connect(self.hide)
@@ -238,7 +253,114 @@ class MainWindow(QWidget):
         if desktop:
             self.setup_desktop()
         self.prompt_key()
+        if self.history is None:
+            self.notify("기록 파일을 열지 못했어요. 현재 대화는 메모리에만 유지돼요.", "warn")
+        elif self.history.notice and any(self.available.values()):
+            self.notify(self.history.notice + " 비서를 선택하고 질문하세요.")
         self.input.setFocus()
+
+    def change_page(self, index):
+        if index == 2:
+            self.records.refresh()
+        self.pages.setCurrentIndex(index)
+        if index == 0:
+            self.input.setFocus()
+
+    def load_chat(self, cid, title, turns):
+        if self.busy:
+            return
+        if self.unsaved and QMessageBox.question(
+            self, "미저장 대화", "저장되지 않은 문답을 버리고 전환할까요?",
+            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+            QMessageBox.StandardButton.No
+        ) != QMessageBox.StandardButton.Yes:
+            return
+        self.cid, self.chat_title, self.turns = cid, title, turns
+        self.unsaved = False
+        self.input.clear()
+        self.retry_btn.hide()
+        self.tabs.button(0).setChecked(True)
+        self.change_page(0)
+        self.render_chat()
+        code = turns[-1]["assistant"].upper() if turns else self.selected
+        self.select_agent(code if self.available.get(code) else self.selected)
+        if turns:
+            self.notify("기록을 불러왔어요. 다음 질문에는 현재 프로필을 적용해요.")
+
+    def new_chat(self):
+        self.load_chat(None, "", [])
+
+    def export_chat(self):
+        if not self.turns:
+            return
+        base = Path(QStandardPaths.writableLocation(QStandardPaths.StandardLocation.DocumentsLocation))
+        target, kind = QFileDialog.getSaveFileName(
+            self, "현재 대화 저장", str(base / filename(self.chat_title)),
+            "Markdown (*.md);;텍스트 (*.txt)")
+        if not target:
+            return
+        path = Path(target)
+        if path.suffix.lower() not in (".md", ".txt"):
+            path = Path(target + (".txt" if "*.txt" in kind else ".md"))
+            if path.exists():
+                self.notify("같은 이름의 파일이 있어요. 다른 이름을 선택해 주세요.", "warn")
+                return
+        try:
+            if path.resolve().is_relative_to(ROOT):
+                self.notify("대화 보호를 위해 프로젝트 바깥에 저장해 주세요.", "warn")
+                return
+            path.write_text(transcript(self.chat_title, self.turns, path.suffix.lower() == ".md"),
+                            encoding="utf-8")
+            self.notify("현재 대화를 저장했어요.", "good")
+        except OSError:
+            self.notify("파일을 저장할 수 없어요. 위치를 확인해 주세요.", "warn")
+
+    def render_chat(self):
+        while self.feed.count():
+            widget = self.feed.takeAt(0).widget()
+            widget.hide()
+            widget.deleteLater()
+        self.content.setCurrentIndex(0)
+        for turn in self.turns:
+            if turn["role"] == "user":
+                self.bubble(turn["content"], True)
+            else:
+                self.show_answer(turn)
+
+    def show_answer(self, turn):
+        code = turn["assistant"].upper()
+        self.bubble(turn["content"], False)
+        info = f"{code}  ·  {turn['provider']}  ·  {turn['model']}  ·  {turn['route']}"
+        if turn["latency_ms"] is not None:
+            info += f"  ·  {turn['latency_ms']:,} ms"
+        info += f"  ·  {turn['usage']:,} 토큰" if turn["usage"] is not None else "  ·  토큰 정보 없음"
+        badge = label(info, "replyInfo")
+        badge.setProperty("assistant", code)
+        badge.setWordWrap(True)
+        self.feed.addWidget(badge, 0, Qt.AlignmentFlag.AlignLeft)
+
+    def save_reply(self, job, result):
+        if not self.turns:
+            self.chat_title = title_for(job.question)
+        self.turns.extend(completed_pair(job.question, job.assistant, job.route, result, job.started_at))
+        self.show_answer(self.turns[-1])
+        self.unsaved = True
+        if self.history is not None:
+            try:
+                self.cid = self.history.save(self.cid, self.turns)
+                self.unsaved = False
+            except ERRORS:
+                pass
+        if self.unsaved:
+            self.notify("기록 저장 실패 · 닫기 전에 대화를 내보내세요.", "warn")
+        else:
+            self.notify(f"비서 {job.assistant} 답변 완료  ·  기록에 저장됨", "good")
+
+    def retry(self):
+        test, code = self.retry_target
+        if not test:
+            self.select_agent(code)
+        self.submit(test, code)
 
     def header(self):
         header = QHBoxLayout()
@@ -254,7 +376,7 @@ class MainWindow(QWidget):
             tab.setChecked(index == 0)
             self.tabs.addButton(tab, index)
             header.addWidget(tab)
-        self.tabs.idClicked.connect(self.pages.setCurrentIndex)
+        self.tabs.idClicked.connect(self.change_page)
         header.addStretch()
         self.shortcut = label("Alt + Space", "keycap")
         self.shortcut.setToolTip("창 표시 및 숨기기")
@@ -351,6 +473,20 @@ class MainWindow(QWidget):
         self.scroll.viewport().installEventFilter(self)
         self.content.addWidget(self.scroll)
         stack.addWidget(self.content, 1)
+        self.progress = QProgressBar()
+        self.progress.setRange(0, 0)
+        self.progress.setTextVisible(False)
+        self.progress.setFixedHeight(3)
+        self.progress.hide()
+        stack.addWidget(self.progress)
+        options = QHBoxLayout()
+        hint = label("현재 대화 전체가 선택한 서비스에 전달돼요.", "note")
+        options.addWidget(hint, 1)
+        self.export_btn = button("내보내기", "link", self.export_chat)
+        self.new_btn = button("＋ 새 대화", "link", self.new_chat)
+        options.addWidget(self.export_btn)
+        options.addWidget(self.new_btn)
+        stack.addLayout(options)
         composer = QFrame()
         composer.setObjectName("composer")
         bar = QHBoxLayout(composer)
@@ -362,6 +498,9 @@ class MainWindow(QWidget):
         self.send_btn = button("전송   ↑", "primary", lambda: self.submit())
         self.send_btn.setEnabled(False)
         self.input.textChanged.connect(self.update_send)
+        caption = label("질문", "muted")
+        caption.setBuddy(self.input)
+        bar.addWidget(caption)
         bar.addWidget(self.input, 1)
         bar.addWidget(self.send_btn)
         stack.addWidget(composer)
@@ -370,7 +509,11 @@ class MainWindow(QWidget):
         self.status = label("", "status")
         self.status.setWordWrap(True)
         bottom.addWidget(self.status, 1)
-        bottom.addWidget(label("Esc  숨기기", "note"))
+        self.retry_btn = button("다시 시도", "link", self.retry)
+        self.retry_btn.hide()
+        self.input.textEdited.connect(self.retry_btn.hide)
+        bottom.addWidget(self.retry_btn)
+        bottom.addWidget(label("Esc 숨기기 · 트레이로 열기", "note"))
         stack.addLayout(bottom)
         return page
 
@@ -389,6 +532,7 @@ class MainWindow(QWidget):
         examples = QHBoxLayout()
         examples.addStretch()
         for caption, question in (
+            ("코드 예시", "두 수의 합을 구하는 파이썬 함수를 코드 블록으로 보여 줘."),
             ("API 쉽게 이해하기", "API가 무엇인지 일상적인 예를 들어 쉽게 설명해 줘."),
             ("자율주행 원리 알아보기", "자율주행차는 주변 물체를 어떻게 인식하는지 세 줄로 설명해 줘."),
         ):
@@ -430,6 +574,7 @@ class MainWindow(QWidget):
         self.select_agent(self.selected)
 
     def select_agent(self, code):
+        self.retry_btn.hide()
         self.selected = code
         ready = self.available[code]
         try:
@@ -454,6 +599,11 @@ class MainWindow(QWidget):
         for code, exists in self.available.items():
             self.agents[code].setEnabled(exists and not self.busy)
             self.checks[code].setEnabled(exists and not self.busy)
+        self.progress.setVisible(self.busy)
+        self.input.setEnabled(not self.busy)
+        self.tabs.button(2).setEnabled(not self.busy)
+        self.export_btn.setEnabled(bool(self.turns) and not self.busy)
+        self.new_btn.setEnabled(not self.busy)
         self.settings_btn.setEnabled(not self.busy)
         self.key_btn.setEnabled(not self.busy)
         self.update_send()
@@ -519,6 +669,7 @@ class MainWindow(QWidget):
             self.prompt_key()
             self.notify(f"비서 {code}의 키가 없어요. 키 설정을 확인해 주세요.", "warn")
             return
+        self.retry_btn.hide()
         if not test:
             self.bubble(question, True)
             self.input.clear()
@@ -537,12 +688,13 @@ class MainWindow(QWidget):
         self.worker = None
         self.busy = False
         job.deleteLater()
-        if self.quitting:
-            self.quit_app()
-            return
         code = job.assistant
         if job.error:
+            if not job.test:
+                self.render_chat()
             self.prompt_key()
+            self.retry_target = (job.test, code)
+            self.retry_btn.setVisible(self.available[code])
             if self.available[code]:
                 self.set_state(code, "연결 테스트 실패" if job.test else "요청 실패", "warn")
                 self.states[code].setToolTip(job.error)
@@ -561,13 +713,11 @@ class MainWindow(QWidget):
             if job.test:
                 self.notify(f"연결 성공  ·  {info}", "good")
             else:
-                self.bubble(result.text, False)
-                badge = label(info, "replyInfo")
-                badge.setProperty("assistant", code)
-                badge.setWordWrap(True)
-                self.feed.addWidget(badge, 0, Qt.AlignmentFlag.AlignLeft)
-                self.notify(f"비서 {code}  ·  {NAMES[code]} 답변 완료", "good")
+                self.save_reply(job, result)
         self.update_controls()
+        if self.quitting:
+            self.quit_app()
+            return
         if self.settings_dialog and job.test:
             self.settings_dialog.finished_check(code, self.status.text())
         self.input.setFocus()
@@ -645,6 +795,8 @@ class MainWindow(QWidget):
             self.worker.requestInterruption()
             self.worker.quit()
             return
+        if self.history:
+            self.history.close()
         QApplication.quit()
 
 

@@ -58,11 +58,13 @@ def build_system_prompt(profile, output_rules):
 
 
 class Agent:
-    def __init__(self, assistant_id, output_rules):
+    def __init__(self, assistant_id, output_rules, history=()):
+        self.history = history
         self.route = route(assistant_id)
         self.code = assistant_id
         self.output_rules = output_rules
 
     def answer(self, question, profile, evidence=None):
         prompt = build_system_prompt(profile, self.output_rules)
-        return request_completion(self.code, question, test=False, system_prompt=prompt)
+        return request_completion(self.code, question, test=False, system_prompt=prompt,
+                                  history=self.history)

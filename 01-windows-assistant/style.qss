@@ -74,3 +74,10 @@ QTabBar::tab { background: $surface; padding: 9px 22px; }
 QTabBar::tab:selected { background: $aSurface; color: $aText; }
 QPlainTextEdit { background: $input; border: 1px solid $inputLine; padding: 5px; border-radius: 8px; }
 QPushButton:focus, QLineEdit#secret:focus, QPlainTextEdit:focus { border: 1px solid $accent; }
+QTreeWidget { border: 1px solid $border; border-radius: 10px; background: $input; }
+QTreeWidget::item { height: 44px; padding-left: 4px; }
+QTreeWidget::item:selected { background: $aSurface; color: $aText; }
+QHeaderView::section { background: $surface; color: $muted; padding: 8px 4px; border: none; }
+QProgressBar { background: $divider; border: none; }
+QProgressBar::chunk { background: $primary; }
+QMessageBox, QInputDialog { background: $window; }

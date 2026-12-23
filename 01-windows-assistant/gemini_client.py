@@ -87,7 +87,8 @@ def ask(prompt: str, *, test=False, system_prompt="") -> Reply:
     return request_completion("A", prompt, test=test, system_prompt=system_prompt)
 
 
-def request_completion(assistant: str, prompt: str, *, test: bool, system_prompt: str) -> Reply:
+def request_completion(assistant: str, prompt: str, *, test: bool, system_prompt: str,
+                       history=()) -> Reply:
     question = "OK라고만 답해 줘." if test else prompt.strip()
     if not question:
         raise UserError("질문을 입력해 주세요.")
@@ -98,6 +99,9 @@ def request_completion(assistant: str, prompt: str, *, test: bool, system_prompt
     messages = []
     if system_prompt and not test:
         messages.append({"role": "system", "content": system_prompt})
+    if not test:
+        messages.extend({"role": turn["role"], "content": turn["content"]}
+                        for turn in history if turn["role"] in ("user", "assistant"))
     messages.append({"role": "user", "content": question})
 
     start = perf_counter()

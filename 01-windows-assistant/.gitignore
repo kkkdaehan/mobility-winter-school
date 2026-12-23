@@ -22,3 +22,6 @@ Thumbs.db
 chat_history*
 logs/
 *.jsonl
+database/
+*.db-*
+exports/
