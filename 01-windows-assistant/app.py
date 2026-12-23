@@ -1,18 +1,20 @@
 """Windows AI 비서 · 실습 02. 실행은 python app.py."""
 import os
+import re
 import sys
 from pathlib import Path
 
 from dotenv import set_key
-from PySide6.QtCore import Qt, QThread, QTimer, QUrl, Signal, Slot
+from PySide6.QtCore import QEvent, Qt, QThread, QTimer, QUrl, Signal, Slot
 from PySide6.QtGui import (QColor, QDesktopServices, QIcon, QKeySequence, QLinearGradient,
                            QPainter, QPainterPath, QPixmap, QShortcut)
 from PySide6.QtWidgets import (
     QApplication, QButtonGroup, QDialog, QFrame, QHBoxLayout, QLabel, QLineEdit,
-    QMenu, QPushButton, QScrollArea, QStackedWidget, QSystemTrayIcon,
+    QLayout, QMenu, QPushButton, QScrollArea, QStackedWidget, QSystemTrayIcon,
     QVBoxLayout, QWidget,
 )
 
+from chat_text import display_answer
 from gemini_client import NAMES, Reply, UserError, key_available, key_name
 from services.api_client import call_a as ask, call_b
 from theme import load_theme, save_theme, stylesheet
@@ -61,6 +63,56 @@ def star_icon():
         p.fillPath(path, QColor("#191833"))
     p.end()
     return QIcon(canvas)
+
+
+class Bubble(QLabel):
+    """화면 폭이 바뀔 때 원문에서 다시 배치한다."""
+    def __init__(self, text, mine, parent):
+        super().__init__(parent)
+        self.setObjectName("question" if mine else "answer")
+        self.setTextFormat(PLAIN)
+        self.setWordWrap(True)
+        self.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
+        self.source = text
+        self.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
+        self.customContextMenuRequested.connect(self.copy_menu)
+
+    def copy_selection(self):
+        QApplication.clipboard().setText(self.selectedText().replace("\u200b", ""))
+
+    def keyPressEvent(self, event):
+        if self.hasSelectedText() and event.matches(QKeySequence.StandardKey.Copy):
+            self.copy_selection()
+            return
+        super().keyPressEvent(event)
+
+    def copy_menu(self, point):
+        menu = QMenu(self)
+        if self.hasSelectedText():
+            menu.addAction("선택 복사", self.copy_selection)
+        menu.addAction("전체 복사", lambda: QApplication.clipboard().setText(self.source))
+        menu.exec(self.mapToGlobal(point))
+
+    def fit(self, available):
+        self.ensurePolished()
+        metrics = self.fontMetrics()
+        limit = max(80, int(available * .78))
+        width = min(limit, 40 + max((metrics.horizontalAdvance(s)
+                                     for s in self.source.splitlines()), default=0))
+        self.setFixedWidth(width)
+
+        def wrap_token(match):
+            token = match.group()
+            if metrics.horizontalAdvance(token) <= width - 40:
+                return token
+            # 일반 단어 경계가 없는 주소도 줄바꿈이 가능하도록 표시용으로만 분리한다.
+            return "\u200b".join(token)
+
+        shown = re.sub(r"\S+", wrap_token, self.source)
+        if shown != self.text():
+            self.setText(shown)
+        self.setFixedHeight(max(self.heightForWidth(width) + 4, metrics.height() + 28))
+        self.updateGeometry()
 
 
 class Request(QThread):
@@ -270,10 +322,12 @@ class MainWindow(QWidget):
         self.scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
         self.messages = QWidget()
         self.feed = QVBoxLayout(self.messages)
+        self.feed.setSizeConstraint(QLayout.SizeConstraint.SetMinimumSize)
         self.feed.setContentsMargins(0, 16, 12, 16)
         self.feed.setSpacing(8)
         self.feed.setAlignment(Qt.AlignmentFlag.AlignTop)
         self.scroll.setWidget(self.messages)
+        self.scroll.viewport().installEventFilter(self)
         self.content.addWidget(self.scroll)
         stack.addWidget(self.content, 1)
         composer = QFrame()
@@ -281,6 +335,7 @@ class MainWindow(QWidget):
         bar = QHBoxLayout(composer)
         bar.setContentsMargins(10, 9, 9, 9)
         self.input = QLineEdit()
+        self.input.setAccessibleName("비서에게 보낼 질문")
         self.input.setClearButtonEnabled(True)
         self.input.returnPressed.connect(lambda: self.submit())
         self.send_btn = button("전송   ↑", "primary", lambda: self.submit())
@@ -387,21 +442,40 @@ class MainWindow(QWidget):
 
     def bubble(self, text, mine):
         self.content.setCurrentIndex(1)
-        item = label(text, "question" if mine else "answer")
-        item.setWordWrap(True)
-        item.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
-        # 줄바꿈 전 너비를 정해야 Windows의 배율이 바뀌어도 마지막 줄이 잘리지 않는다.
-        item.setParent(self.messages)
-        item.ensurePolished()
-        metrics = item.fontMetrics()
-        width = min(520, max((metrics.horizontalAdvance(s) for s in text.splitlines()), default=0) + 40)
-        item.setFixedWidth(width)
-        item.setFixedHeight(max(item.heightForWidth(width) + 3, metrics.height() + 28))
+        preview, full = (text, text) if mine else display_answer(text)
+        item = Bubble(preview, mine, self.messages)
+        item.fit(self.scroll.viewport().width())
         side = Qt.AlignmentFlag.AlignRight if mine else Qt.AlignmentFlag.AlignLeft
         self.feed.addWidget(item, 0, side)
+        if preview != full:
+            more = button("전체 답변 보기", "expandReply")
+            more.setCheckable(True)
+
+            def expand(checked):
+                item.source = full if checked else preview
+                item.fit(self.scroll.viewport().width())
+                more.setText("답변 접기" if checked else "전체 답변 보기")
+                self.feed.activate()
+                self.scroll.verticalScrollBar().setValue(item.y())
+
+            more.toggled.connect(expand)
+            self.feed.addWidget(more, 0, Qt.AlignmentFlag.AlignLeft)
         QTimer.singleShot(0, self, self.scroll_bottom)
 
+    def eventFilter(self, watched, event):
+        if event.type() == QEvent.Type.Resize and watched is self.scroll.viewport():
+            width = event.size().width()
+            if width != event.oldSize().width() and width > 0:
+                bar = self.scroll.verticalScrollBar()
+                at_bottom = bar.value() == bar.maximum()
+                for item in self.messages.findChildren(Bubble):
+                    item.fit(width)
+                if at_bottom:
+                    QTimer.singleShot(0, self, self.scroll_bottom)
+        return super().eventFilter(watched, event)
+
     def scroll_bottom(self):
+        self.feed.activate()
         bar = self.scroll.verticalScrollBar()
         bar.setValue(bar.maximum())
 
@@ -454,6 +528,8 @@ class MainWindow(QWidget):
             info = f"비서 {code}  ·  {result.provider}  ·  {result.model}  ·  {result.latency_ms:,} ms"
             if result.usage is not None:
                 info += f"  ·  {result.usage:,} 토큰"
+            else:
+                info += "  ·  토큰 정보 없음"
             self.set_state(code, f"연결됨  ·  {result.model}  ·  {result.latency_ms:,} ms", "good")
             self.states[code].setToolTip(info)
             if job.test:

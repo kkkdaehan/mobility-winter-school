@@ -10,7 +10,10 @@ def _profile(assistant: str) -> str:
         prompt = data[assistant]["system_prompt"]
         if not isinstance(prompt, str) or not prompt.strip():
             raise ValueError
-        return prompt.strip()
+        rules = data.get("output_rules", "")
+        if not isinstance(rules, str):
+            raise ValueError
+        return "\n".join(part.strip() for part in (prompt, rules) if part.strip())
     except (OSError, ValueError, KeyError, TypeError):
         raise UserError(f"config/profiles.json에서 비서 {assistant}의 역할을 확인해 주세요.") from None
 

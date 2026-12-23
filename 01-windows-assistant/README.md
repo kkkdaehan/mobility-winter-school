@@ -53,6 +53,11 @@ py -3.12 -m venv .venv
 | A 키만 있는 경우 | B 선택과 B 테스트만 비활성화되고 A는 답변함 | 미확인 |
 | B 키만 있는 경우 | A 선택과 A 테스트만 비활성화되고 B는 답변함 | 미확인 |
 | 기존 단축키 | Alt + Space로 표시, Esc로 숨기기, 한영 전환 후 한글 입력 가능 | 미확인 |
+| A와 B에 각각 “너는 어떤 일을 할 수 있니?” 전송 | 두 비서의 역할이 구분되고 강조 기호, 표, HTML 줄바꿈 태그 없이 읽을 수 있음 | 미확인 |
+| 긴 질문과 긴 주소를 붙여서 전송 | 대화 영역의 78% 안에서 줄바꿈되고 가로 스크롤 없이 마지막 줄까지 보임 | 미확인 |
+| 두 비서의 긴 답변 | 새 답변으로 자동 스크롤되고 접힌 내용은 ‘전체 답변 보기’로 펼쳐짐 | 미확인 |
+
+두 비서에게 결론 1~2문장과 목록 최대 5개, 전체 8줄 이내로 답하도록 요청합니다. [chat_text.py](chat_text.py)는 긴 답변을 줄바꿈 문자 기준으로 접고 표를 목록으로 바꿉니다. 창 폭에 따라 화면에 보이는 줄 수는 늘어날 수 있습니다. 코드 블록 안의 기호는 보존합니다.
 
 키 하나만 있는 상태는 원본 키를 삭제하지 않고 확인할 수 있습니다. 앱을 종료하고 아래 명령 중 하나로 별도 실행하면 해당 프로세스에서만 지정한 키를 없는 것으로 취급합니다. 창을 트레이에서 종료한 후 다른 명령을 실행합니다. 일반 실행에는 이 설정이 남지 않습니다.
 
@@ -67,7 +72,7 @@ py -3.12 -m venv .venv
 
 - [app.py](app.py)와 [style.qss](style.qss)는 PySide6로 선택 상태와 응답 정보를 표시합니다. 요청할 때 선택한 비서를 QThread에 전달하며 처리 중에는 중복 요청을 막습니다.
 - [services/api_client.py](services/api_client.py)의 `call_a`와 `call_b`는 [profiles.json](config/profiles.json)의 역할을 각각 적용합니다. 연결 테스트에는 역할을 넣지 않습니다.
-- [gemini_client.py](gemini_client.py)는 [settings.json](config/settings.json)의 제공자, 모델, 공식 서버 주소를 확인하고 OpenAI 호환 API로 요청합니다. 공통 결과는 `text`, `provider`, `model`, `latency_ms`, `usage`입니다. usage는 총 토큰 수이며 제공하지 않으면 비워 둡니다.
+- [gemini_client.py](gemini_client.py)는 [settings.json](config/settings.json)의 제공자, 모델, 공식 서버 주소를 확인하고 OpenAI 호환 API로 요청합니다. 공통 결과는 `text`, `provider`, `model`, `latency_ms`, `usage`입니다. usage는 총 토큰 수이며 제공하지 않으면 화면에 ‘토큰 정보 없음’으로 표시합니다.
 - 키 누락, 인증 실패(401), 모델 오류(404), 한도 초과(429), 시간 초과와 네트워크 오류를 구분합니다. 실패한 요청을 다른 서비스에 자동으로 보내지 않습니다.
 
 | [의존성](requirements.txt) | 용도 |
