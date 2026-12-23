@@ -4,7 +4,7 @@ from tempfile import NamedTemporaryFile
 from pathlib import Path
 
 from agents.router import route
-from gemini_client import ROOT, UserError, request_completion
+from gemini_client import ROOT, UserError, looks_like_key, request_completion
 
 FIELDS = {"name": "이름", "role": "역할", "goal": "목표", "tone": "말투",
           "rules": "규칙", "output_format": "출력 형식"}
@@ -35,6 +35,8 @@ def profiles(path=PROFILES):
 def save_profile(code, profile):
     route(code)
     validate(profile)
+    if any(looks_like_key(profile[k]) for k in FIELDS):
+        raise UserError("프로필에 API 키를 입력할 수 없어요.")
     data = profiles()
     data[code] = {k: profile[k].strip() for k in FIELDS}
     temp = None
@@ -58,7 +60,8 @@ def build_system_prompt(profile, output_rules):
 
 
 class Agent:
-    def __init__(self, assistant_id, output_rules, history=()):
+    def __init__(self, assistant_id, output_rules, history=(), on_delta=None):
+        self.on_delta = on_delta
         self.history = history
         self.route = route(assistant_id)
         self.code = assistant_id
@@ -67,4 +70,4 @@ class Agent:
     def answer(self, question, profile, evidence=None):
         prompt = build_system_prompt(profile, self.output_rules)
         return request_completion(self.code, question, test=False, system_prompt=prompt,
-                                  history=self.history)
+                                  history=self.history, on_delta=self.on_delta)

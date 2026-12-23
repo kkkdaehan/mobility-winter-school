@@ -3,6 +3,7 @@ QWidget {
     font-family: "Malgun Gothic"; font-size: 14px;
 }
 QFrame#surface, QDialog { background: $window; border: 1px solid $border; border-radius: 20px; }
+QFrame#surface { background: $card; }
 QDialog { border-radius: 0px; }
 QLabel#brand { font-size: 17px; font-weight: 700; }
 QLabel#title { font-size: 25px; font-weight: 700; color: $title; }
@@ -21,11 +22,11 @@ QPushButton {
 QPushButton:hover { background: $hover; color: $title; }
 QPushButton:pressed { background: $pressed; }
 QPushButton:disabled { color: $disabled; background: $inactive; border-color: $divider; }
-QPushButton#theme { padding: 6px 11px; color: $accent; border-radius: 8px; }
+QPushButton#theme { padding: 6px 8px; color: $accent; border-radius: 8px; }
 QPushButton#close { font-family: "Segoe UI"; font-size: 22px; padding: 0px;
                     background: transparent; border: 0px; color: $muted; }
 QPushButton#close:hover { color: $title; background: $hover; }
-QPushButton#tab { padding: 9px 15px 10px; background: transparent; color: $quiet;
+QPushButton#tab { padding: 8px 9px 9px; background: transparent; color: $quiet;
                   border: 0; border-radius: 0; border-bottom: 2px solid transparent; }
 QPushButton#tab:hover { color: $text; }
 QPushButton#tab:checked { color: $accent; border-color: $primary; }
@@ -81,3 +82,20 @@ QHeaderView::section { background: $surface; color: $muted; padding: 8px 4px; bo
 QProgressBar { background: $divider; border: none; }
 QProgressBar::chunk { background: $primary; }
 QMessageBox, QInputDialog { background: $window; }
+QPushButton#agent { padding: 7px 10px; border-radius: 10px; }
+QPushButton#check, QPushButton#quick, QPushButton#copyCode {
+    padding: 5px 10px; border-radius: 12px; font-size: 13px;
+}
+QPushButton#copyCode { color: $accent; }
+QPushButton#quick:hover, QPushButton#check:hover { background: $hover; color: $title; }
+QLabel#answer[assistant="A"] { border-left: 3px solid $aLine; }
+QLabel#answer[assistant="B"] { border-left: 3px solid $bLine; }
+QLabel#code {
+    font-family: "Consolas", "D2Coding", monospace; font-size: 15px;
+    color: $title; background: $input; border: 1px solid $border;
+    border-radius: 10px; padding: 12px 16px;
+}
+QCheckBox { spacing: 6px; color: $muted; }
+QCheckBox::indicator { width: 15px; height: 15px; border-radius: 5px; border: 1px solid $quiet; }
+QCheckBox::indicator:checked { background: $primary; border: 2px solid $aLine; }
+QCheckBox:focus { color: $title; }

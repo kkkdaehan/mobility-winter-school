@@ -60,6 +60,10 @@ def key_available(assistant="A") -> bool:
     return bool(_key(assistant))
 
 
+def looks_like_key(text):
+    return bool(re.search(r"(?:AIza[\w-]{25,}|gsk_[\w-]{20,}|(?:GEMINI|GROQ)_API_KEY\s*=)", text))
+
+
 def _settings(assistant: str) -> tuple[str, str]:
     provider = PROVIDERS[assistant]
     try:
@@ -87,8 +91,24 @@ def ask(prompt: str, *, test=False, system_prompt="") -> Reply:
     return request_completion("A", prompt, test=test, system_prompt=system_prompt)
 
 
+def safe_text(text, key, system_prompt, partial=False):
+    # 스트리밍 청크 경계에서 보호 대상 문자열의 일부가 잠깐 보이지 않도록 한다.
+    for secret in (key, system_prompt):
+        if not secret:
+            continue
+        text = text.replace(secret, "•••")
+        if partial:
+            start = text.find(secret[0], max(0, len(text) - len(secret) + 1))
+            while start >= 0:
+                if secret.startswith(text[start:]):
+                    text = text[:start]
+                    break
+                start = text.find(secret[0], start + 1)
+    return text
+
+
 def request_completion(assistant: str, prompt: str, *, test: bool, system_prompt: str,
-                       history=()) -> Reply:
+                       history=(), on_delta=None) -> Reply:
     question = "OK라고만 답해 줘." if test else prompt.strip()
     if not question:
         raise UserError("질문을 입력해 주세요.")
@@ -103,6 +123,8 @@ def request_completion(assistant: str, prompt: str, *, test: bool, system_prompt
         messages.extend({"role": turn["role"], "content": turn["content"]}
                         for turn in history if turn["role"] in ("user", "assistant"))
     messages.append({"role": "user", "content": question})
+    if not test and any(key in m["content"] or looks_like_key(m["content"]) for m in messages):
+        raise UserError("대화 또는 프로필에 API 키로 보이는 값이 있어 전송을 중단했어요.")
 
     start = perf_counter()
     try:
@@ -110,7 +132,35 @@ def request_completion(assistant: str, prompt: str, *, test: bool, system_prompt
             api_key=key, base_url=url, timeout=12.0, max_retries=0,
             http_client=DefaultHttpxClient(follow_redirects=False),
         ) as client:
-            result = client.chat.completions.create(model=model, messages=messages)
+            if on_delta is None or test:
+                result = client.chat.completions.create(model=model, messages=messages)
+                choices = getattr(result, "choices", None)
+                message = getattr(choices[0], "message", None) if choices else None
+                text = getattr(message, "content", None)
+                tokens = getattr(getattr(result, "usage", None), "total_tokens", None)
+            else:
+                text, tokens, last_update = "", None, 0.0
+                finished = False
+                stream = client.chat.completions.create(model=model, messages=messages, stream=True)
+                for chunk in stream:
+                    usage = getattr(chunk, "usage", None) or getattr(getattr(chunk, "x_groq", None), "usage", None)
+                    if usage:
+                        tokens = getattr(usage, "total_tokens", None)
+                    if not chunk.choices:
+                        continue
+                    choice = chunk.choices[0]
+                    if getattr(choice, "finish_reason", None):
+                        finished = True
+                    part = getattr(choice.delta, "content", None)
+                    if isinstance(part, str) and part:
+                        text += part
+                        if perf_counter() - last_update >= 0.06:
+                            on_delta(safe_text(text, key, system_prompt, partial=True))
+                            last_update = perf_counter()
+                if not finished:
+                    raise UserError("스트리밍이 중단됐어요. 옵션을 끄고 다시 시도해 주세요.")
+    except UserError:
+        raise
     except APITimeoutError:
         raise UserError("응답 시간이 초과됐어요. 잠시 후 다시 시도해 주세요.") from None
     except APIConnectionError:
@@ -129,11 +179,7 @@ def request_completion(assistant: str, prompt: str, *, test: bool, system_prompt
         raise UserError("통신 중 오류가 발생했어요. 연결 설정을 확인해 주세요.") from None
 
     elapsed = round((perf_counter() - start) * 1000)
-    choices = getattr(result, "choices", None)
-    message = getattr(choices[0], "message", None) if isinstance(choices, list) and choices else None
-    text = getattr(message, "content", None)
     if not isinstance(text, str) or not text.strip():
         raise UserError("표시할 답변이 없어요. 질문을 바꿔 다시 시도해 주세요.")
-    tokens = getattr(getattr(result, "usage", None), "total_tokens", None)
-    return Reply(text=text.strip().replace(key, "•••"), provider=PROVIDERS[assistant],
+    return Reply(text=safe_text(text.strip(), key, system_prompt), provider=PROVIDERS[assistant],
                  model=model, latency_ms=elapsed, usage=tokens if isinstance(tokens, int) else None)

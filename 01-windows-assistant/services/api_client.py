@@ -4,17 +4,17 @@ from agents.router import route
 from gemini_client import Reply, request_completion
 
 
-def dispatch(code, question, test, history):
+def dispatch(code, question, test, history, on_delta):
     route(code)
     if test:
         return request_completion(code, "", test=True, system_prompt="")
     data = profiles()
-    return Agent(code, data["output_rules"], history).answer(question, data[code])
+    return Agent(code, data["output_rules"], history, on_delta).answer(question, data[code])
 
 
-def call_a(prompt: str, *, test=False, history=()) -> Reply:
-    return dispatch("A", prompt, test, history)
+def call_a(prompt: str, *, test=False, history=(), on_delta=None) -> Reply:
+    return dispatch("A", prompt, test, history, on_delta)
 
 
-def call_b(prompt: str, *, test=False, history=()) -> Reply:
-    return dispatch("B", prompt, test, history)
+def call_b(prompt: str, *, test=False, history=(), on_delta=None) -> Reply:
+    return dispatch("B", prompt, test, history, on_delta)

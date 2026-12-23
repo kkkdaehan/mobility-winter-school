@@ -44,6 +44,7 @@ class HistoryPanel(QWidget):
         self.search.textChanged.connect(lambda: self.debounce.start(180))
 
     def refresh(self):
+        self.debounce.stop()
         self.list.clear()
         if self.owner.history is None:
             self.note.setText("기록 파일을 열 수 없어요. 현재 대화는 메모리에만 유지돼요.")

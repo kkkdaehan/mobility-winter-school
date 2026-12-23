@@ -12,6 +12,7 @@ STYLE = Template((ROOT / "style.qss").read_text(encoding="utf-8"))
 # 각 색상은 다크, 라이트 순서다.
 COLORS = {
     "text": ("#e9ebf5", "#202338"),
+    "card": ("rgba(20, 22, 32, 249)", "rgba(249, 250, 255, 249)"),
     "window": ("#141620", "#f9faff"),
     "border": ("#373a4d", "#d1d6e5"),
     "title": ("#f3f4fc", "#17192c"),

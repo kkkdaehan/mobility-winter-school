@@ -25,3 +25,4 @@ logs/
 database/
 *.db-*
 exports/
+.assistant.lock

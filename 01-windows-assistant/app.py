@@ -1,19 +1,21 @@
 """Windows AI 비서 · 실습 04. 실행은 python app.py."""
 import os
-import re
 import sys
 from pathlib import Path
 
 from dotenv import set_key
-from PySide6.QtCore import QEvent, QStandardPaths, Qt, QThread, QTimer, QUrl, Signal, Slot
+from PySide6.QtCore import QEvent, QLockFile, QStandardPaths, Qt, QThread, QTimer, QUrl, Signal, Slot
 from PySide6.QtGui import (QColor, QDesktopServices, QIcon, QKeySequence, QLinearGradient,
                            QPainter, QPainterPath, QPixmap, QShortcut)
 from PySide6.QtWidgets import (
-    QApplication, QButtonGroup, QFileDialog, QMessageBox, QProgressBar, QDialog, QFrame, QHBoxLayout, QLabel, QLineEdit,
+    QApplication, QButtonGroup, QCheckBox, QFileDialog, QMessageBox, QProgressBar, QDialog, QFrame, QHBoxLayout, QLabel, QLineEdit,
     QLayout, QMenu, QPushButton, QScrollArea, QStackedWidget, QSystemTrayIcon,
     QVBoxLayout, QWidget,
 )
 
+from ui.chat_widget import Bubble, segments, copy_button
+from ui.floating_button import FloatingButton
+from ui.overlay import Overlay
 from services.history import DATABASE, ERRORS, History, completed_pair, title_for, now
 from services.export import filename, transcript
 from ui.history_panel import HistoryPanel
@@ -21,7 +23,7 @@ from agents.agent import profiles
 from agents.router import route
 from ui.profiles import ProfileDialog
 from chat_text import display_answer
-from gemini_client import NAMES, Reply, UserError, key_available, key_name
+from gemini_client import NAMES, Reply, UserError, key_available, key_name, looks_like_key
 from services.api_client import call_a as ask, call_b
 from theme import load_theme, save_theme, stylesheet
 
@@ -71,64 +73,17 @@ def star_icon():
     return QIcon(canvas)
 
 
-class Bubble(QLabel):
-    """화면 폭이 바뀔 때 원문에서 다시 배치한다."""
-    def __init__(self, text, mine, parent):
-        super().__init__(parent)
-        self.setObjectName("question" if mine else "answer")
-        self.setTextFormat(PLAIN)
-        self.setWordWrap(True)
-        self.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
-        self.source = text
-        self.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
-        self.customContextMenuRequested.connect(self.copy_menu)
-
-    def copy_selection(self):
-        QApplication.clipboard().setText(self.selectedText().replace("\u200b", ""))
-
-    def keyPressEvent(self, event):
-        if self.hasSelectedText() and event.matches(QKeySequence.StandardKey.Copy):
-            self.copy_selection()
-            return
-        super().keyPressEvent(event)
-
-    def copy_menu(self, point):
-        menu = QMenu(self)
-        if self.hasSelectedText():
-            menu.addAction("선택 복사", self.copy_selection)
-        menu.addAction("전체 복사", lambda: QApplication.clipboard().setText(self.source))
-        menu.exec(self.mapToGlobal(point))
-
-    def fit(self, available):
-        self.ensurePolished()
-        metrics = self.fontMetrics()
-        limit = max(80, int(available * .78))
-        width = min(limit, 40 + max((metrics.horizontalAdvance(s)
-                                     for s in self.source.splitlines()), default=0))
-        self.setFixedWidth(width)
-
-        def wrap_token(match):
-            token = match.group()
-            if metrics.horizontalAdvance(token) <= width - 40:
-                return token
-            # 일반 단어 경계가 없는 주소도 줄바꿈이 가능하도록 표시용으로만 분리한다.
-            return "\u200b".join(token)
-
-        shown = re.sub(r"\S+", wrap_token, self.source)
-        if shown != self.text():
-            self.setText(shown)
-        self.setFixedHeight(max(self.heightForWidth(width) + 4, metrics.height() + 28))
-        self.updateGeometry()
-
-
 class Request(QThread):
     """작업 스레드는 네트워크 요청만 처리한다. 화면은 메인 스레드에서 갱신한다."""
+    partial = Signal(str)
+
     def __init__(self, assistant, question, test, parent):
         super().__init__(parent)
         self.route = route(assistant)
         self.assistant = assistant
         self.question = question
         self.test = test
+        self.streaming = not test and parent.stream.isChecked()
         self.started_at = now()
         self.context = tuple(parent.turns) if not test else ()
         self.reply: Reply | None = None
@@ -138,6 +93,8 @@ class Request(QThread):
         try:
             call = ask if self.assistant == "A" else call_b
             options = {"history": self.context} if self.context else {}
+            if self.streaming:
+                options["on_delta"] = self.partial.emit
             self.reply = call(self.question, test=self.test, **options)
         except UserError as exc:
             self.error = str(exc)
@@ -157,7 +114,7 @@ class KeyDialog(QDialog):
         layout.setSpacing(14)
         layout.addWidget(label(f"비서 {assistant} · {name} API 키", "brand"))
         info = label("키는 이 PC의 프로젝트 폴더 안에 있는 .env 파일에만 저장돼요. "
-                     f"이 비서에게 보낸 질문은 {name} 서비스에 전달돼요.", "muted")
+                     f"질문을 보내면 현재 대화가 {name} 서비스에 전달돼요.", "muted")
         info.setWordWrap(True)
         layout.addWidget(info)
         self.field = QLineEdit()
@@ -201,16 +158,14 @@ class KeyDialog(QDialog):
         self.accept()
 
 
-class MainWindow(QWidget):
+class MainWindow(Overlay):
     toggle_requested = Signal()
 
     def __init__(self, desktop=True):
-        super().__init__()
-        self.setWindowFlags(Qt.WindowType.FramelessWindowHint | Qt.WindowType.WindowStaysOnTopHint)
-        self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground)
+        super().__init__(desktop)
+        self.orb = self.draft = None
         self.setWindowTitle("모빌리티 AI 비서")
         self.setWindowIcon(star_icon())
-        self.resize(720, 560)
         self.theme = load_theme()
         self.settings_dialog = None
         self.turns, self.cid, self.chat_title = [], None, ""
@@ -233,7 +188,7 @@ class MainWindow(QWidget):
         outer.setContentsMargins(0, 0, 0, 0)
         outer.addWidget(frame)
         body = QVBoxLayout(frame)
-        body.setContentsMargins(24, 14, 24, 16)
+        body.setContentsMargins(18, 12, 18, 13)
         body.setSpacing(0)
         body.addLayout(self.header())
         body.addSpacing(10)
@@ -250,6 +205,7 @@ class MainWindow(QWidget):
         self.escape.activated.connect(self.hide)
         self.toggle_requested.connect(self.toggle, Qt.ConnectionType.QueuedConnection)
         self.apply_theme()
+        self.restore_position()
         if desktop:
             self.setup_desktop()
         self.prompt_key()
@@ -329,7 +285,10 @@ class MainWindow(QWidget):
 
     def show_answer(self, turn):
         code = turn["assistant"].upper()
-        self.bubble(turn["content"], False)
+        for code_block, body in segments(turn["content"]):
+            if code_block:
+                self.feed.addWidget(copy_button(body), 0, Qt.AlignmentFlag.AlignLeft)
+            self.bubble(body, False, code_block, code)
         info = f"{code}  ·  {turn['provider']}  ·  {turn['model']}  ·  {turn['route']}"
         if turn["latency_ms"] is not None:
             info += f"  ·  {turn['latency_ms']:,} ms"
@@ -364,12 +323,20 @@ class MainWindow(QWidget):
 
     def header(self):
         header = QHBoxLayout()
-        header.setSpacing(8)
+        header.setSpacing(5)
         icon = label("")
         icon.setPixmap(self.windowIcon().pixmap(30, 30))
         header.addWidget(icon)
-        header.addWidget(label("AI 비서", "brand"))
-        header.addSpacing(18)
+        icon.setToolTip("상단을 드래그해서 이동")
+        for code, name in NAMES.items():
+            agent = button(f"{code}  {name}", "agent",
+                           lambda checked=False, c=code: self.select_agent(c))
+            agent.setCheckable(True)
+            agent.setProperty("assistant", code)
+            agent.setToolTip(f"비서 {code} · {name} 선택")
+            self.agents[code] = agent
+            header.addWidget(agent)
+        header.addSpacing(8)
         for index, name in enumerate(("대화", "문서", "기록")):
             tab = button(name, "tab")
             tab.setCheckable(True)
@@ -378,15 +345,14 @@ class MainWindow(QWidget):
             header.addWidget(tab)
         self.tabs.idClicked.connect(self.change_page)
         header.addStretch()
-        self.shortcut = label("Alt + Space", "keycap")
-        self.shortcut.setToolTip("창 표시 및 숨기기")
-        header.addWidget(self.shortcut)
         self.settings_btn = button("⚙", "settings", self.edit_profiles)
         self.settings_btn.setToolTip("비서 프로필 설정")
         self.settings_btn.setAccessibleName("비서 프로필 설정")
         header.addWidget(self.settings_btn)
         self.theme_btn = button("", "theme", self.switch_theme)
         header.addWidget(self.theme_btn)
+        self.expand_btn = button("확장", "theme", self.resize_card)
+        header.addWidget(self.expand_btn)
         close = button("×", "close", self.close)
         close.setFixedSize(32, 32)
         close.setAccessibleName("창 닫기")
@@ -408,8 +374,8 @@ class MainWindow(QWidget):
 
     def apply_theme(self):
         dark = self.theme == "dark"
-        self.theme_btn.setText("라이트 모드" if dark else "다크 모드")
-        self.theme_btn.setToolTip(self.theme_btn.text() + "로 전환")
+        self.theme_btn.setText("라이트" if dark else "다크")
+        self.theme_btn.setToolTip(self.theme_btn.text() + " 모드로 전환")
         if self.dark_action is not None:
             self.dark_action.setChecked(dark)
         self.setStyleSheet(stylesheet(self.theme))
@@ -431,33 +397,6 @@ class MainWindow(QWidget):
         line.setObjectName("line")
         line.setFixedHeight(1)
         stack.addWidget(line)
-        row = QHBoxLayout()
-        row.setContentsMargins(0, 12, 0, 6)
-        row.setSpacing(22)
-        for code, name in NAMES.items():
-            column = QVBoxLayout()
-            column.setSpacing(5)
-            controls = QHBoxLayout()
-            agent = button(f"{code}   {name}", "agent",
-                           lambda checked=False, c=code: self.select_agent(c))
-            agent.setCheckable(True)
-            agent.setProperty("assistant", code)
-            check = button(f"{code} 테스트", "", lambda checked=False, c=code: self.submit(True, c))
-            self.agents[code], self.checks[code] = agent, check
-            self.states[code] = label("", "connection")
-            controls.addWidget(agent, 1)
-            controls.addWidget(check)
-            column.addLayout(controls)
-            column.addWidget(self.states[code])
-            row.addLayout(column, 1)
-        self.test_btn = self.checks["A"]
-        self.key_btn = button("키 설정", "link")
-        menu = QMenu(self.key_btn)
-        for code, name in NAMES.items():
-            menu.addAction(f"{code}   {name}", lambda checked=False, c=code: self.configure(c))
-        self.key_btn.setMenu(menu)
-        row.addWidget(self.key_btn, 0, Qt.AlignmentFlag.AlignTop)
-        stack.addLayout(row)
         self.content = QStackedWidget()
         self.content.addWidget(self.welcome())
         self.scroll = QScrollArea()
@@ -479,6 +418,21 @@ class MainWindow(QWidget):
         self.progress.setFixedHeight(3)
         self.progress.hide()
         stack.addWidget(self.progress)
+        examples = QHBoxLayout()
+        self.quick = []
+        for caption, question in (
+            ("코드 예시", "두 수의 합을 구하는 파이썬 함수를 코드 블록으로 보여 줘."),
+            ("API 쉽게 이해하기", "API가 무엇인지 일상적인 예를 들어 쉽게 설명해 줘."),
+            ("자율주행 원리 알아보기", "자율주행차는 주변 물체를 어떻게 인식하는지 세 줄로 설명해 줘."),
+        ):
+            chip = button(caption, "quick", lambda _, q=question: self.fill(q))
+            self.quick.append(chip)
+            examples.addWidget(chip)
+        examples.addStretch()
+        self.stream = QCheckBox("스트리밍")
+        self.stream.setToolTip("답변을 생성하는 동안 도착한 부분부터 표시")
+        examples.addWidget(self.stream)
+        stack.addLayout(examples)
         options = QHBoxLayout()
         hint = label("현재 대화 전체가 선택한 서비스에 전달돼요.", "note")
         options.addWidget(hint, 1)
@@ -502,6 +456,9 @@ class MainWindow(QWidget):
         caption.setBuddy(self.input)
         bar.addWidget(caption)
         bar.addWidget(self.input, 1)
+        self.shortcut = label("Alt + Space", "keycap")
+        self.shortcut.setToolTip("창 표시 및 숨기기")
+        bar.addWidget(self.shortcut)
         bar.addWidget(self.send_btn)
         stack.addWidget(composer)
         stack.addSpacing(9)
@@ -515,6 +472,24 @@ class MainWindow(QWidget):
         bottom.addWidget(self.retry_btn)
         bottom.addWidget(label("Esc 숨기기 · 트레이로 열기", "note"))
         stack.addLayout(bottom)
+        row = QHBoxLayout()
+        row.setSpacing(8)
+        row.setContentsMargins(0, 10, 0, 0)
+        for code in NAMES:
+            check = button(f"{code} 테스트", "check", lambda checked=False, c=code: self.submit(True, c))
+            self.checks[code] = check
+            self.states[code] = label("", "connection")
+            self.states[code].setWordWrap(True)
+            row.addWidget(check)
+            row.addWidget(self.states[code], 1)
+        self.test_btn = self.checks["A"]
+        self.key_btn = button("키 설정", "link")
+        menu = QMenu(self.key_btn)
+        for code, name in NAMES.items():
+            menu.addAction(f"{code}   {name}", lambda checked=False, c=code: self.configure(c))
+        self.key_btn.setMenu(menu)
+        row.addWidget(self.key_btn)
+        stack.addLayout(row)
         return page
 
     def welcome(self):
@@ -527,22 +502,15 @@ class MainWindow(QWidget):
         layout.addWidget(logo, 0, CENTER)
         layout.addWidget(label("무엇이 궁금한가요?", "title"), 0, CENTER)
         self.intro = label("", "muted")
+        self.intro.setWordWrap(True)
+        self.intro.setAlignment(CENTER)
         layout.addWidget(self.intro, 0, CENTER)
         layout.addSpacing(6)
-        examples = QHBoxLayout()
-        examples.addStretch()
-        for caption, question in (
-            ("코드 예시", "두 수의 합을 구하는 파이썬 함수를 코드 블록으로 보여 줘."),
-            ("API 쉽게 이해하기", "API가 무엇인지 일상적인 예를 들어 쉽게 설명해 줘."),
-            ("자율주행 원리 알아보기", "자율주행차는 주변 물체를 어떻게 인식하는지 세 줄로 설명해 줘."),
-        ):
-            examples.addWidget(button(caption, "", lambda _, q=question: self.fill(q)))
-        examples.addStretch()
-        layout.addLayout(examples)
         layout.addStretch()
         return widget
 
     def fill(self, question):
+        self.retry_btn.hide()
         self.input.setText(question)
         self.input.setFocus()
 
@@ -576,6 +544,9 @@ class MainWindow(QWidget):
     def select_agent(self, code):
         self.retry_btn.hide()
         self.selected = code
+        if self.pages.currentIndex() != 0:
+            self.tabs.button(0).setChecked(True)
+            self.change_page(0)
         ready = self.available[code]
         try:
             profile = profiles()[code]
@@ -586,12 +557,12 @@ class MainWindow(QWidget):
             btn.setChecked(c == code and ready)
         self.update_controls()
         if ready:
-            self.input.setPlaceholderText(f"{NAMES[code]}에게 질문하기")
+            self.input.setPlaceholderText(f"{code} · {NAMES[code]}에게 질문하기")
             self.intro.setText(f"비서 {code}  ·  {role}  ·  예시를 선택하거나 질문을 입력하세요.")
             self.notify(f"선택한 비서  {code}   {NAMES[code]}  ·  {role}")
         else:
             self.input.setPlaceholderText("먼저 사용할 비서의 키를 등록하세요")
-            self.intro.setText("오른쪽 위 ‘키 설정’에서 사용할 비서를 선택하세요.")
+            self.intro.setText("오른쪽 아래 ‘키 설정’에서 사용할 비서를 선택하세요.")
             self.notify("사용 가능한 비서가 없어요. API 키를 등록해 주세요.", "warn")
         self.input.setFocus()
 
@@ -599,6 +570,9 @@ class MainWindow(QWidget):
         for code, exists in self.available.items():
             self.agents[code].setEnabled(exists and not self.busy)
             self.checks[code].setEnabled(exists and not self.busy)
+        for chip in self.quick:
+            chip.setEnabled(not self.busy)
+        self.stream.setEnabled(not self.busy)
         self.progress.setVisible(self.busy)
         self.input.setEnabled(not self.busy)
         self.tabs.button(2).setEnabled(not self.busy)
@@ -616,10 +590,14 @@ class MainWindow(QWidget):
         dialog.field.clear()
         dialog.deleteLater()
 
-    def bubble(self, text, mine):
+    def bubble(self, text, mine, code_block=False, assistant=None):
         self.content.setCurrentIndex(1)
-        preview, full = (text, text) if mine else display_answer(text)
+        preview, full = (text, text) if mine or code_block else display_answer(text)
         item = Bubble(preview, mine, self.messages)
+        if code_block:
+            item.setObjectName("code")
+        if assistant:
+            item.setProperty("assistant", assistant)
         item.fit(self.scroll.viewport().width())
         side = Qt.AlignmentFlag.AlignRight if mine else Qt.AlignmentFlag.AlignLeft
         self.feed.addWidget(item, 0, side)
@@ -663,6 +641,10 @@ class MainWindow(QWidget):
         question = "" if test else self.input.text().strip()
         if self.busy or (not test and not question):
             return
+        if not test and looks_like_key(question):
+            self.input.clear()
+            self.notify("API 키로 보이는 입력을 지웠어요. 키는 키 설정에서만 등록하세요.", "warn")
+            return
         # 연결 테스트는 선택을 바꾸거나 입력 중인 질문을 전송하지 않는다.
         code = target if test and target is not None else self.selected
         if not key_available(code):
@@ -679,12 +661,31 @@ class MainWindow(QWidget):
         message = "연결 확인 중…" if test else "답변을 작성하고 있어요…"
         self.notify(f"비서 {code}  ·  {NAMES[code]}  ·  {message}")
         self.worker = Request(code, question, test, self)
+        self.worker.partial.connect(self.on_partial)
         self.worker.finished.connect(self.on_finished)
         self.worker.start()
 
+    @Slot(str)
+    def on_partial(self, text):
+        if not text or self.sender() is not self.worker or self.quitting:
+            return
+        if self.draft is None:
+            self.draft = Bubble("", False, self.messages)
+            self.feed.addWidget(self.draft, 0, Qt.AlignmentFlag.AlignLeft)
+        self.draft.source = text
+        self.draft.fit(self.scroll.viewport().width())
+        self.scroll_bottom()
+
     @Slot()
     def on_finished(self):
+        if self.draft is not None:
+            self.feed.removeWidget(self.draft)
+            self.draft.hide()
+            self.draft.deleteLater()
+            self.draft = None
         job = self.worker
+        if self.quitting:
+            job.wait()
         self.worker = None
         self.busy = False
         job.deleteLater()
@@ -723,6 +724,8 @@ class MainWindow(QWidget):
         self.input.setFocus()
 
     def setup_desktop(self):
+        self.orb = FloatingButton(self)
+        self.orb.show()
         if QSystemTrayIcon.isSystemTrayAvailable():
             self.tray = QSystemTrayIcon(self.windowIcon(), self)
             self.tray.setToolTip("모빌리티 AI 비서")
@@ -751,23 +754,22 @@ class MainWindow(QWidget):
             self.toggle()
 
     def toggle(self):
-        if self.quitting:
+        if self.quitting or QApplication.activeModalWidget() is not None:
             return
         if self.isVisible():
             self.hide()
         else:
+            self.fit_card(self.pos())
             self.showNormal()
             self.raise_()
             self.activateWindow()
-            self.input.setFocus()
-
-    def mousePressEvent(self, event):
-        if event.button() == Qt.MouseButton.LeftButton and event.position().y() < 70:
-            self.windowHandle().startSystemMove()
-        super().mousePressEvent(event)
+            if self.pages.currentIndex() == 0:
+                self.input.setFocus()
+            else:
+                self.records.search.setFocus()
 
     def closeEvent(self, event):
-        if self.tray and not self.quitting:
+        if (self.tray or self.orb) and not self.quitting:
             event.ignore()
             self.hide()
         elif self.busy:
@@ -777,7 +779,22 @@ class MainWindow(QWidget):
             event.accept()
 
     def quit_app(self):
+        if self.unsaved and QMessageBox.question(
+            self, "미저장 대화", "기록 저장에 실패했어요. 내보내지 않고 종료할까요?",
+            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+            QMessageBox.StandardButton.No
+        ) != QMessageBox.StandardButton.Yes:
+            self.quitting = False
+            self.show()
+            return
         self.quitting = True
+        if self.busy:
+            self.worker.requestInterruption()
+            self.worker.quit()
+            self.notify("현재 요청이 끝나면 종료해요.")
+            return
+        if self.orb:
+            self.orb.hide()
         self.hide()
         if self.hotkey is not None:
             try:
@@ -787,26 +804,24 @@ class MainWindow(QWidget):
                 # 단축키가 이미 해제된 경우에도 트레이와 앱을 정리한다.
                 pass
             self.hotkey = None
-        if self.tray:
-            self.tray.hide()
-        if self.busy:
-            # 실행 중인 네트워크 작업을 강제로 종료하지 않는다.
-            # finished 신호가 오면 on_finished가 이 메서드를 다시 호출한다.
-            self.worker.requestInterruption()
-            self.worker.quit()
-            return
-        if self.history:
-            self.history.close()
-        QApplication.quit()
+        try:
+            if self.history:
+                self.history.close()
+        finally:
+            if self.tray:
+                self.tray.hide()
+            QApplication.quit()
 
 
 def main():
     qt = QApplication(sys.argv)
     qt.setApplicationName("모빌리티 AI 비서")
+    lock = QLockFile(str(ROOT / ".assistant.lock"))
+    if not lock.tryLock(0):
+        QMessageBox.information(None, "AI 비서", "이미 실행 중이거나 폴더에 쓸 수 없어요. 트레이 또는 원형 버튼을 확인하세요.")
+        return 1
     window = MainWindow()
-    qt.setQuitOnLastWindowClosed(window.tray is None)
-    area = window.screen().availableGeometry()
-    window.move(area.center() - window.rect().center())
+    qt.setQuitOnLastWindowClosed(False)
     window.show()
     return qt.exec()
 
