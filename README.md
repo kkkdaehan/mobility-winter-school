@@ -16,3 +16,9 @@
 - [의존성 목록](01-windows-assistant/requirements.txt) · [동작 테스트](01-windows-assistant/tests) · [변경 기록](CHANGELOG.md)
 
 11회차에서 오프라인 테스트 20개가 통과했습니다. Windows 바로가기를 다시 실행하면 숨겨 둔 기존 창이 열리는 것을 확인했습니다. 실제 API 응답과 재시작 후 기록 복원은 이번 검증에서 제외했습니다.
+
+## 로봇 3대 복합공정 배치
+
+[Visual Components 5.1 배치와 실행 방법](02-robot-cell/README.md) · [설비 배치 코드](02-robot-cell/WinterCell93/build_cell.py) · [저장 파일 검사](02-robot-cell/check_layout.py)
+
+직선과 대각선 컨베이어에 공정 노드를 연결하고 로봇 3대에 개별 컨트롤러를 연결합니다. 초기 레이아웃의 부품 28개, 공정명 10개, 연결 14쌍을 확인했습니다. 제품 이송과 로봇 동작은 후속 실습 범위입니다.
